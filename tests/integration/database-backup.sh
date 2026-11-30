@@ -91,7 +91,8 @@ compose up -d --wait db
 cli rollback "$name" --backup-id "$id" --no-snapshot
 test "$(sql 'SELECT value FROM proof')" = before
 test -n "$(compose ps -q --status running app)"
-# Valid gzip, invalid SQL: verification alone cannot detect this failure.
+# Changed dump bytes must be rejected before the running application is stopped.
+app=$(compose ps -q app)
 python3 - "$manifest" <<'PY'
 import gzip, json, pathlib, sys
 manifest = pathlib.Path(sys.argv[1])
@@ -100,6 +101,24 @@ dump = next(c for c in components if c['type'] == 'database')
 with gzip.open(manifest.parent / dump['path'], 'wb') as output:
     output.write(b'SELECT nonexistent_fixture_column;\nCREATE TABLE must_not_run(id int);\n')
 PY
+if cli rollback "$name" --backup-id "$id" --no-snapshot; then
+  echo 'Changed dump passed its original manifest checksum' >&2; exit 1
+fi
+test "$(compose ps -q --status running app)" = "$app"
+test "$(sql 'SELECT value FROM proof')" = before
+
+# A separate test case uses a consistent fixture manifest and invalid SQL.
+# Integrity verification must pass so that the importer's error handling runs.
+python3 - "$manifest" <<'PY'
+import hashlib, json, pathlib, sys
+path = pathlib.Path(sys.argv[1])
+manifest = json.loads(path.read_text())
+dump = next(c for c in manifest['components'] if c['type'] == 'database')
+data = (path.parent / dump['path']).read_bytes()
+dump.update(size_bytes=len(data), checksum=hashlib.sha256(data).hexdigest())
+path.write_text(json.dumps(manifest))
+PY
+cli backup verify "$name" "$id"
 if cli rollback "$name" --backup-id "$id" --no-snapshot; then
   echo 'SQL import failure was reported as successful restore' >&2; exit 1
 fi
