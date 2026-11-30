@@ -95,7 +95,7 @@ func restoreBackupRecord(p *db.Project, record *db.BackupRecord) error {
 	ui.Info("Restoring %s from backup %s...", ui.Bold(p.Name), shortID)
 	fmt.Println()
 
-	if err := backup.RestoreBackup(record.Path, p.ProjectPath, backup.RestoreOptions{}); err != nil {
+	if err := backup.RestoreBackup(record.Path, p.ProjectPath, backup.RestoreOptions{ManifestSHA256: record.ManifestSHA256}); err != nil {
 		return fmt.Errorf("restoring backup: %w", err)
 	}
 

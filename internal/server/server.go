@@ -1103,7 +1103,7 @@ func (s *Server) handleRestoreBackup(w http.ResponseWriter, r *http.Request) {
 	mu.Lock()
 	defer mu.Unlock()
 
-	if err := backup.RestoreBackup(record.Path, p.ProjectPath, backup.RestoreOptions{}); err != nil {
+	if err := backup.RestoreBackup(record.Path, p.ProjectPath, backup.RestoreOptions{ManifestSHA256: record.ManifestSHA256}); err != nil {
 		writeError(w, http.StatusInternalServerError, fmt.Sprintf("restore failed: %v", err))
 		return
 	}

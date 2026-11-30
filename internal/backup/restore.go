@@ -2,6 +2,7 @@ package backup
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -16,14 +17,15 @@ import (
 )
 
 type RestoreOptions struct {
-	FilesOnly   bool
-	VolumesOnly bool
-	DBOnly      bool
-	NoStart     bool
+	ManifestSHA256 string
+	FilesOnly      bool
+	VolumesOnly    bool
+	DBOnly         bool
+	NoStart        bool
 }
 
 func RestoreBackup(backupPath, projectPath string, opts RestoreOptions) error {
-	manifest, err := ReadManifest(backupPath)
+	manifest, err := ReadExpectedManifest(backupPath, opts.ManifestSHA256)
 	if err != nil {
 		return fmt.Errorf("reading manifest: %w", err)
 	}
@@ -360,6 +362,10 @@ func extractNamedVolumeName(name string) string {
 }
 
 func ReadManifest(backupPath string) (*Manifest, error) {
+	return ReadExpectedManifest(backupPath, "")
+}
+
+func ReadExpectedManifest(backupPath, expected string) (*Manifest, error) {
 	root, err := os.OpenRoot(backupPath)
 	if err != nil {
 		return nil, err
@@ -372,6 +378,10 @@ func ReadManifest(backupPath string) (*Manifest, error) {
 	if err != nil {
 		return nil, err
 	}
+	if expected != "" && fmt.Sprintf("%x", sha256.Sum256(data)) != expected {
+		return nil, fmt.Errorf("manifest SHA-256 differs from recorded digest")
+	}
+
 	var m Manifest
 	if err := json.Unmarshal(data, &m); err != nil {
 		return nil, fmt.Errorf("parsing manifest: %w", err)

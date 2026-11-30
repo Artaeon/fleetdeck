@@ -163,7 +163,7 @@ so you can always go back.`,
 		if err != nil {
 			return err
 		}
-		found, err := backup.ReadManifest(record.Path)
+		found, err := backup.ReadExpectedManifest(record.Path, record.ManifestSHA256)
 		if err != nil {
 			return fmt.Errorf("reading backup manifest: %w", err)
 		}
@@ -197,7 +197,7 @@ so you can always go back.`,
 		volumesOnly, _ := cmd.Flags().GetBool("volumes-only")
 		dbOnly, _ := cmd.Flags().GetBool("db-only")
 
-		if err := backup.RestoreBackup(record.Path, p.ProjectPath, backup.RestoreOptions{
+		if err := backup.RestoreBackup(record.Path, p.ProjectPath, backup.RestoreOptions{ManifestSHA256: record.ManifestSHA256,
 			FilesOnly:   filesOnly,
 			VolumesOnly: volumesOnly,
 			DBOnly:      dbOnly,
@@ -383,7 +383,7 @@ Requires the 'rclone' binary on PATH and a remote pre-configured via
 		// ReadManifest validates the manifest on disk before we start
 		// shipping bytes across the network — fail fast on a corrupt local
 		// backup rather than uploading garbage.
-		if _, err := backup.ReadManifest(recordPath); err != nil {
+		if _, err := backup.ReadExpectedManifest(recordPath, record.ManifestSHA256); err != nil {
 			return fmt.Errorf("reading manifest for backup %s: %w", record.ID[:minInt(12, len(record.ID))], err)
 		}
 

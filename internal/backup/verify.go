@@ -31,7 +31,11 @@ type VerifyResult struct {
 // dumps and volume archives require valid gzip streams and, since version 2,
 // a matching digest of the archived bytes.
 func VerifyBackup(backupPath string) ([]VerifyResult, error) {
-	manifest, err := ReadManifest(backupPath)
+	return VerifyExpectedBackup(backupPath, "")
+}
+
+func VerifyExpectedBackup(backupPath, expected string) ([]VerifyResult, error) {
+	manifest, err := ReadExpectedManifest(backupPath, expected)
 	if err != nil {
 		return nil, fmt.Errorf("reading manifest: %w", err)
 	}

@@ -59,13 +59,14 @@ type Project struct {
 }
 
 type BackupRecord struct {
-	ID        string
-	ProjectID string
-	Type      string // "manual", "snapshot", "scheduled"
-	Trigger   string // "user", "pre-stop", "pre-restart", "pre-destroy"
-	Path      string
-	SizeBytes int64
-	CreatedAt time.Time
+	ManifestSHA256 string
+	ID             string
+	ProjectID      string
+	Type           string // "manual", "snapshot", "scheduled"
+	Trigger        string // "user", "pre-stop", "pre-restart", "pre-destroy"
+	Path           string
+	SizeBytes      int64
+	CreatedAt      time.Time
 }
 
 type Deployment struct {
@@ -373,6 +374,7 @@ func (db *DB) migrate() error {
 
 	// Column additions for existing databases (safe to re-run)
 	alterStatements := []string{
+		`ALTER TABLE backups ADD COLUMN manifest_sha256 TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE projects ADD COLUMN source TEXT DEFAULT 'created'`,
 		`ALTER TABLE projects ADD COLUMN server_id TEXT DEFAULT ''`,
 		`ALTER TABLE projects ADD COLUMN branch_mappings TEXT DEFAULT ''`,

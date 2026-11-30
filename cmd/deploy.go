@@ -604,6 +604,7 @@ func rollbackToPreDeploySnapshot(projectName, mode string) error {
 		if b.Trigger != "pre-deploy" {
 			continue
 		}
+		restoreOpts.ManifestSHA256 = b.ManifestSHA256
 		if err := backup.RestoreBackup(b.Path, p.ProjectPath, restoreOpts); err != nil {
 			audit.Log("deploy.watch.rollback", projectName, err.Error(), false)
 			return fmt.Errorf("restoring snapshot %s: %w", b.ID[:minInt(12, len(b.ID))], err)

@@ -34,7 +34,7 @@ receive a gzip integrity check.`,
 		ui.Info("Verifying backup %s for %s...", record.ID, ui.Bold(p.Name))
 		fmt.Println()
 
-		results, err := backup.VerifyBackup(record.Path)
+		results, err := backup.VerifyExpectedBackup(record.Path, record.ManifestSHA256)
 		if err != nil {
 			return fmt.Errorf("verification failed: %w", err)
 		}
