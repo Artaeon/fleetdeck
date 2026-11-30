@@ -58,6 +58,9 @@ automatically (user deleted, directories removed, GitHub repo deleted, etc).`,
 		// Resolve profile if specified
 		var prof *profiles.Profile
 		if profileName != "" {
+			if tmpl.Stage != "" {
+				return fmt.Errorf("application templates include their own service configuration and cannot use --profile")
+			}
 			prof, err = profiles.Get(profileName)
 			if err != nil {
 				return err
@@ -140,12 +143,6 @@ automatically (user deleted, directories removed, GitHub repo deleted, etc).`,
 		} else if err := project.ScaffoldProject(projectPath, tmpl, data); err != nil {
 			return fmt.Errorf("scaffolding project: %w", err)
 		}
-		cleanups = append(cleanups, func() {
-			ui.Info("Removing project directory %s...", projectPath)
-			if err := os.RemoveAll(projectPath); err != nil {
-				ui.Warn("Cleanup: could not remove directory %s: %v", projectPath, err)
-			}
-		})
 		ui.Success("Project files created")
 
 		// Step 3: Generate .env
@@ -270,7 +267,7 @@ func defaultPortForTemplate(templateName string) int {
 func init() {
 	createCmd.Flags().String("domain", "", "Domain for the project (required)")
 	createCmd.Flags().String("github-org", "", "GitHub organization")
-	createCmd.Flags().String("template", "node", "Project template (node, python, go, static, nextjs, nestjs, custom)")
+	createCmd.Flags().String("template", "node", "Framework or application template name")
 	createCmd.Flags().String("profile", "", "Deployment profile (bare, server, saas, static, worker, fullstack)")
 	createCmd.Flags().Bool("skip-github", false, "Skip GitHub repo creation")
 

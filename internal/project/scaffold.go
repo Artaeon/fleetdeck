@@ -31,7 +31,6 @@ func ScaffoldProject(projectPath string, tmpl *templates.Template, data template
 		if err := os.WriteFile(filepath.Join(projectPath, "Dockerfile"), []byte(dockerfile), 0644); err != nil {
 			return err
 		}
-
 	}
 	// Render and write docker-compose.yml
 	compose, err := templates.Render(tmpl.Compose, data)

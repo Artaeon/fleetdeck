@@ -1,6 +1,9 @@
 package templates
 
-import _ "embed"
+import (
+	_ "embed"
+	"strings"
+)
 
 //go:embed catalog/gatus.Dockerfile
 var gatusBuild string
@@ -26,7 +29,8 @@ func init() {
 	}
 	for i := range apps {
 		apps[i].GitIgnore = ".env\n.env.*\n"
-		apps[i].Workflow = SharedWorkflow
+		apps[i].Workflow = strings.Replace(SharedWorkflow, "run: docker compose -f docker-compose.yml build",
+			"env:\n          DB_PASSWORD: build-fixture\n          DB_ROOT_PASSWORD: build-fixture-root\n          AUTH_SECRET: build-fixture-auth\n          ENCRYPTION_KEY: build-fixture-key\n          CALDIY_REPOSITORY: fixture/calendar\n          CALDIY_SHA256: '"+strings.Repeat("0", 64)+"'\n        run: |\n          docker compose config --quiet\n          docker compose build", 1)
 		Register(&apps[i])
 	}
 }
