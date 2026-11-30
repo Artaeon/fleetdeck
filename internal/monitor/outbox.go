@@ -32,6 +32,7 @@ type queuedAlert struct {
 }
 
 type alertDiskState struct {
+	History      *IncidentHistory        `json:"history,omitempty"`
 	Version      int                     `json:"version"`
 	States       map[string]*targetState `json:"states"`
 	Pending      []queuedAlert           `json:"pending"`
@@ -87,6 +88,9 @@ func NewDurableAlertManager(providers []AlertProvider, threshold int, path strin
 		lock.Close()
 		return nil, err
 	}
+	if state.History == nil {
+		state.History = &IncidentHistory{Since: time.Now().UTC(), Events: []IncidentEvent{}}
+	}
 	am := NewAlertManager(providers, threshold)
 	am.states = state.States
 	am.outbox = &alertOutbox{path: path, lock: lock, state: state}
@@ -114,6 +118,9 @@ func loadAlertState(path string) (alertDiskState, error) {
 	}
 	if len(state.States) > 4096 || len(state.Pending) > maxQueuedAlerts || len(state.Destinations) > 64 {
 		return state, errors.New("alert state exceeds entry limits")
+	}
+	if state.History != nil && !state.History.valid() {
+		return state, errors.New("invalid incident history")
 	}
 	for name, identity := range state.Destinations {
 		if !channelName.MatchString(name) || !validDestination(identity) {
@@ -160,6 +167,10 @@ func (am *AlertManager) saveOutbox() error {
 		return errors.New("alert queue full; restore delivery before restarting monitoring")
 	}
 	data, err := json.Marshal(am.outbox.state)
+	for err == nil && len(data) > maxAlertStateBytes && am.outbox.state.History != nil && len(am.outbox.state.History.Events) > 0 {
+		am.outbox.state.History = am.outbox.state.History.drop((len(am.outbox.state.History.Events) + 1) / 2)
+		data, err = json.Marshal(am.outbox.state)
+	}
 	if err != nil || len(data) > maxAlertStateBytes {
 		return errors.New("alert state exceeds size limit")
 	}

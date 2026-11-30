@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"github.com/fleetdeck/fleetdeck/internal/health"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -408,8 +409,8 @@ func TestCreateProjectSuccess(t *testing.T) {
 	if proj.Status != "created" {
 		t.Errorf("expected status=created, got %q", proj.Status)
 	}
-	if proj.Source != "created" {
-		t.Errorf("expected source=created, got %q", proj.Source)
+	if proj.Source != "dashboard" {
+		t.Errorf("expected source=dashboard, got %q", proj.Source)
 	}
 	if proj.ID == "" {
 		t.Error("expected non-empty ID")
@@ -520,6 +521,7 @@ func TestCreateProjectInvalidName(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestHandleDeleteProjectRemovesDirectory(t *testing.T) {
+	mockComposeDown(t, true)
 	srv, database := setupTestServer(t)
 
 	dir := t.TempDir()
@@ -633,7 +635,7 @@ func TestLoadFleetdeckConfigEmptyHooks(t *testing.T) {
 func TestCheckProjectHealthNoDocker(t *testing.T) {
 	dir := t.TempDir()
 	// With no docker, this should return nil (command fails).
-	report := checkProjectHealth(dir)
+	report, _ := health.CheckProject(dir)
 	// On CI or systems without docker, report will be nil.
 	// We just verify it doesn't panic.
 	_ = report
@@ -645,7 +647,7 @@ func TestCheckProjectHealthNoDocker(t *testing.T) {
 
 func TestCaptureContainerImagesNoDocker(t *testing.T) {
 	dir := t.TempDir()
-	images := captureContainerImages(dir)
+	images, _ := runningImages(context.Background(), dir)
 	// Without docker, this returns nil.
 	if images != nil && len(images) > 0 {
 		t.Error("expected nil or empty map without docker")

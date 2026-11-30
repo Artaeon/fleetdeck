@@ -985,16 +985,8 @@ func TestVerifyBackupEmptyManifest(t *testing.T) {
 	data, _ := json.MarshalIndent(manifest, "", "  ")
 	os.WriteFile(filepath.Join(dir, "manifest.json"), data, 0644)
 
-	results, err := VerifyBackup(dir)
-	if err != nil {
-		t.Fatalf("verify: %v", err)
-	}
-
-	if len(results) != 0 {
-		t.Errorf("expected 0 results for empty manifest, got %d", len(results))
-	}
-	if HasFailures(results) {
-		t.Error("expected no failures for empty manifest")
+	if _, err := VerifyBackup(dir); err == nil {
+		t.Fatal("empty manifest passed verification")
 	}
 }
 

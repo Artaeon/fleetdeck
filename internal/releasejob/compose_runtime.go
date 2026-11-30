@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/fleetdeck/fleetdeck/internal/compose"
 	"github.com/fleetdeck/fleetdeck/internal/config"
 )
 
@@ -124,6 +125,9 @@ func (r *ComposeRuntime) resolve(request Request) (resolvedTarget, error) {
 		policy.HealthProfile != request.HealthProfile {
 		return resolvedTarget{}, errors.New("release target policy does not match the request")
 	}
+	if policy.Rehearsal != nil && request.Target.ExpectedCurrentReleaseID == nil {
+		return resolvedTarget{}, errors.New("enrolled rehearsal requires an identified previous release")
+	}
 	if request.Target.Environment == "production" {
 		if !r.config.Release.AllowProduction {
 			return resolvedTarget{}, errors.New("production release execution is disabled")
@@ -198,7 +202,11 @@ func (r *ComposeRuntime) Preflight(
 	preflightTarget := target
 	preflightTarget.override = preflightOverride
 	args := composeArgs(preflightTarget)
-	if _, err := r.commands.Run(ctx, target.project.Path, "docker", append(args, "config", "--quiet")...); err != nil {
+	resolved, err := r.commands.Run(ctx, target.project.Path, "docker", append(args, "config", "--format", "json")...)
+	if err != nil {
+		return PreflightEvidence{}, err
+	}
+	if err := compose.ValidatePlan([]byte(resolved), target.projectPath); err != nil {
 		return PreflightEvidence{}, err
 	}
 	servicesOutput, err := r.commands.Run(ctx, target.project.Path, "docker", append(args, "config", "--services")...)
@@ -224,7 +232,7 @@ func (r *ComposeRuntime) Preflight(
 	if _, err := r.commands.Run(ctx, target.project.Path, "docker", pullArgs...); err != nil {
 		return PreflightEvidence{}, err
 	}
-	return PreflightEvidence{ComposeValid: true, ImagesResolved: true, MigrationReady: true}, nil
+	return PreflightEvidence{RehearsalRequired: target.policy.Rehearsal != nil, ComposeValid: true, ImagesResolved: true, MigrationReady: true}, nil
 }
 
 func (r *ComposeRuntime) CreateAndVerifyBackup(
@@ -267,7 +275,12 @@ func (r *ComposeRuntime) Apply(ctx context.Context, request Request) (ApplyEvide
 	args := composeArgs(target)
 	migrationApplied := false
 	if request.Migration.Mode == "preflight-and-apply" {
-		migrationArgs := append(append(args, "run", "--rm", "--no-deps", target.policy.MigrationService), target.policy.MigrationArgs...)
+		migrationArgs := append(args, "run", "--rm", "--no-deps")
+		if program := target.policy.MigrationEntrypoint; program != "" {
+			migrationArgs = append(migrationArgs, "--entrypoint", program)
+		}
+		migrationArgs = append(migrationArgs, target.policy.MigrationService)
+		migrationArgs = append(migrationArgs, target.policy.MigrationArgs...)
 		if _, err := r.commands.Run(ctx, target.project.Path, "docker", migrationArgs...); err != nil {
 			return ApplyEvidence{}, err
 		}

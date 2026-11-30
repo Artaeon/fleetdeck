@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/fleetdeck/fleetdeck/internal/project"
 	"net/http"
 
 	"github.com/fleetdeck/fleetdeck/internal/audit"
@@ -29,7 +30,7 @@ func (s *Server) handleUpdateProjectDomain(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	if req.Domain == "" {
+	if !project.ValidDomain(req.Domain) {
 		writeError(w, http.StatusBadRequest, "domain is required")
 		return
 	}

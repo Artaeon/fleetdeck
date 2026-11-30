@@ -112,25 +112,9 @@ func dumpPostgres(containerName, serviceName string, envVars map[string]string, 
 		return nil, fmt.Errorf("pg_dump failed for %s: %s: %w", containerName, strings.TrimSpace(string(out)), err)
 	}
 
-	info, err := os.Stat(dumpFile)
-	if err != nil {
-		return nil, err
-	}
-	// Defence in depth against the empty-dump case even if pipefail is bypassed:
-	// a real gzipped SQL dump is far larger than an empty-input gzip stream
-	// (~20-30 bytes). Treat a suspiciously small file as a failed dump.
-	if info.Size() < minValidDumpBytes {
-		os.Remove(dumpFile)
-		return nil, fmt.Errorf("pg_dump for %s produced a suspiciously small dump (%d bytes); treating as failure", containerName, info.Size())
-	}
-
-	complete = true
-	return &ComponentInfo{
-		Type:      "database",
-		Name:      serviceName + " (PostgreSQL)",
-		Path:      filepath.Join("databases", serviceName+".sql.gz"),
-		SizeBytes: info.Size(),
-	}, nil
+	component, err := describeDatabaseDump(dumpFile, serviceName, "PostgreSQL")
+	complete = err == nil
+	return component, err
 }
 
 func dumpMySQL(containerName, serviceName string, envVars map[string]string, dbDir string) (*ComponentInfo, error) {
@@ -180,21 +164,29 @@ func dumpMySQL(containerName, serviceName string, envVars map[string]string, dbD
 		return nil, fmt.Errorf("mysqldump failed for %s: %s: %w", containerName, strings.TrimSpace(string(out)), err)
 	}
 
-	info, err := os.Stat(dumpFile)
+	component, err := describeDatabaseDump(dumpFile, serviceName, "MySQL")
+	complete = err == nil
+	return component, err
+}
+
+func describeDatabaseDump(path, service, engine string) (*ComponentInfo, error) {
+	info, err := os.Stat(path)
 	if err != nil {
 		return nil, err
 	}
 	if info.Size() < minValidDumpBytes {
-		os.Remove(dumpFile)
-		return nil, fmt.Errorf("mysqldump for %s produced a suspiciously small dump (%d bytes); treating as failure", containerName, info.Size())
+		return nil, fmt.Errorf("%s produced a suspiciously small dump (%d bytes)", service, info.Size())
 	}
-
-	complete = true
+	digest, err := fileSHA256(path)
+	if err != nil {
+		return nil, fmt.Errorf("checksumming %s dump: %w", service, err)
+	}
 	return &ComponentInfo{
 		Type:      "database",
-		Name:      serviceName + " (MySQL)",
-		Path:      filepath.Join("databases", serviceName+".sql.gz"),
+		Name:      service + " (" + engine + ")",
+		Path:      filepath.Join("databases", filepath.Base(path)),
 		SizeBytes: info.Size(),
+		Checksum:  digest,
 	}, nil
 }
 

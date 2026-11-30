@@ -32,17 +32,18 @@ type Metrics struct {
 	stopOnce sync.Once
 
 	// Cached system metrics (refreshed periodically)
-	cacheMu          sync.RWMutex
-	cachedProjects   int
-	cachedRunning    int
-	cachedStopped    int
-	cachedContainers int
-	cachedMemTotal   int64
-	cachedMemAvail   int64
-	cachedDiskTotal  int64
-	cachedDiskUsed   int64
-	cachedTraefikUp  int
-	cacheUpdatedAt   time.Time
+	cacheMu              sync.RWMutex
+	cachedProjects       int
+	cachedRunning        int
+	cachedStopped        int
+	cachedInventoryKnown bool
+	cachedContainers     int
+	cachedMemTotal       int64
+	cachedMemAvail       int64
+	cachedDiskTotal      int64
+	cachedDiskUsed       int64
+	cachedTraefikUp      int
+	cacheUpdatedAt       time.Time
 }
 
 func newMetrics() *Metrics {
@@ -100,7 +101,8 @@ func (m *Metrics) refreshCache(s *Server) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	projects, _ := s.db.ListProjects()
+	projects, dbErr := s.db.ListProjects()
+	snap := s.inventory.snapshot(ctx)
 	var running, stopped, totalContainers int
 	for _, p := range projects {
 		switch p.Status {
@@ -109,8 +111,7 @@ func (m *Metrics) refreshCache(s *Server) {
 		case "stopped":
 			stopped++
 		}
-		_, cnt := countContainers(p.ProjectPath)
-		totalContainers += cnt
+		totalContainers += snap.counts[p.ProjectPath]
 		// Bail early if the outer budget is blown — prevents us from
 		// walking 100 projects while the ticker fires again.
 		if ctx.Err() != nil {
@@ -123,18 +124,15 @@ func (m *Metrics) refreshCache(s *Server) {
 	diskTotal, diskUsed := parseDiskUsage(s.cfg.Server.BasePath)
 
 	traefikUp := 0
-	if ctx.Err() == nil {
-		// exec.CommandContext so a hung docker daemon propagates the
-		// timeout instead of pinning the refresh goroutine.
-		if out, err := exec.CommandContext(ctx, "docker", "ps", "--filter", "name=traefik", "--format", "{{.Status}}").Output(); err == nil && len(strings.TrimSpace(string(out))) > 0 {
-			traefikUp = 1
-		}
+	if snap.proxy {
+		traefikUp = 1
 	}
 
 	m.cacheMu.Lock()
 	m.cachedProjects = len(projects)
 	m.cachedRunning = running
 	m.cachedStopped = stopped
+	m.cachedInventoryKnown = snap.known && dbErr == nil && ctx.Err() == nil
 	m.cachedContainers = totalContainers
 	m.cachedMemTotal = memTotal
 	m.cachedMemAvail = memAvail
@@ -192,6 +190,7 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	projects := s.metrics.cachedProjects
 	running := s.metrics.cachedRunning
 	stopped := s.metrics.cachedStopped
+	inventoryKnown := s.metrics.cachedInventoryKnown
 	totalContainers := s.metrics.cachedContainers
 	memTotal := s.metrics.cachedMemTotal
 	memAvail := s.metrics.cachedMemAvail
@@ -215,7 +214,11 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 
 	b.WriteString("# HELP fleetdeck_containers_total Total Docker containers across all projects.\n")
 	b.WriteString("# TYPE fleetdeck_containers_total gauge\n")
-	fmt.Fprintf(&b, "fleetdeck_containers_total %d\n", totalContainers)
+	if inventoryKnown {
+		fmt.Fprintf(&b, "fleetdeck_containers_total %d\n", totalContainers)
+	} else {
+		b.WriteString("fleetdeck_containers_total NaN\n")
+	}
 
 	// System metrics
 	b.WriteString("# HELP fleetdeck_cpu_count Number of CPUs available.\n")

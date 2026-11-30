@@ -44,6 +44,31 @@ jobs:
           jq -e '[.[] | select(.type == "Checksum" and .name == "checksums.txt")] | length == 1' \
             dist/artifacts.json >/dev/null
 
+      - name: Exercise packaged calendar reports with synthetic observations
+        run: |
+          for arch in amd64 arm64; do
+            binary=$(jq -er --arg name "fleetdeck-linux-$arch" '.[] | select(.type == "Binary" and .name == $name) | .path' dist/artifacts.json)
+            install -D -m 0755 "$binary" "$RUNNER_TEMP/notification-preview/linux-$arch/fleetdeck"
+            (cd "$RUNNER_TEMP/notification-preview/linux-$arch" && sha256sum fleetdeck > SHA256SUMS)
+            git rev-parse HEAD > "$RUNNER_TEMP/notification-preview/linux-$arch/revision.txt"
+          done
+          python3 tests/integration/calendar-report.py "$RUNNER_TEMP/notification-preview/linux-amd64/fleetdeck" "$RUNNER_TEMP/calendar-report.pdf"
+      - name: Retain synthetic report for visual review
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: synthetic-calendar-report
+          path: ${{ runner.temp }}/calendar-report.pdf
+          retention-days: 2
+          if-no-files-found: error
+      - name: Retain the checked Linux snapshots for opt-in acceptance
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: notification-preview-linux
+          path: ${{ runner.temp }}/notification-preview/
+          retention-days: 2
+          if-no-files-found: error
+
   secret-scan:
     name: Public history contains no secrets
     runs-on: ubuntu-24.04
@@ -224,3 +249,58 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y nftables iproute2
       - name: Verify real traffic and rollback in isolated namespaces
         run: sudo python3 -B tests/integration/bridge-isolation.py
+
+  web-deployment:
+    name: Web deployment and verified rollback
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - run: go build -o "$RUNNER_TEMP/fleetdeck" .
+      - run: FLEETDECK_BINARY="$RUNNER_TEMP/fleetdeck" bash tests/integration/web-deploy.sh
+
+  catalog:
+    name: App install and cold restore (${{ matrix.recipe }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        recipe: [gatus, easyappointments, uptime-kuma]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - run: go build -o "$RUNNER_TEMP/fleetdeck" .
+      - name: Exercise generated Compose project
+        env:
+          RECIPE: ${{ matrix.recipe }}
+        run: sudo env GITHUB_ACTIONS=true RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" RECOVERY_FIXTURE="$RUNNER_TEMP/catalog-recovery" FLEETDECK_BINARY="$RUNNER_TEMP/fleetdeck" bash tests/integration/catalog.sh "$RECIPE"
+      - name: Report native calendar recovery
+        if: matrix.recipe == 'easyappointments'
+        run: cat "$RUNNER_TEMP/catalog-recovery/calendar-summary.txt" >> "$GITHUB_STEP_SUMMARY"
+      - name: Retain the synthetic Gatus snapshot for the recovery runner
+        if: matrix.recipe == 'gatus'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: gatus-recovery
+          path: ${{ runner.temp }}/catalog-recovery
+          retention-days: 1
+          if-no-files-found: error
+
+  catalog-recovery:
+    name: Restore Gatus history on another host
+    needs: catalog
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: gatus-recovery
+          path: ${{ runner.temp }}/catalog-recovery
+      - run: bash tests/integration/gatus-recovery.sh "$RUNNER_TEMP/catalog-recovery"

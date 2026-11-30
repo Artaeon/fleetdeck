@@ -16,6 +16,11 @@ CMD ["./start.sh"]
 services:
   app:
     build: .
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
     image: {{.Name}}:local
     container_name: {{.Name}}-app
     restart: always

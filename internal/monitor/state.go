@@ -12,20 +12,27 @@ import (
 // MonitorState is the on-disk representation of monitor state, used for
 // persistence across restarts.
 type MonitorState struct {
-	Targets   []Target               `json:"targets"`
-	Results   map[string]CheckResult `json:"results"`
-	UpdatedAt time.Time              `json:"updated_at"`
+	OpenIncidents []IncidentProbe        `json:"open_incidents,omitempty"`
+	History       *IncidentHistory       `json:"incident_history,omitempty"`
+	Targets       []Target               `json:"targets"`
+	Results       map[string]CheckResult `json:"results"`
+	UpdatedAt     time.Time              `json:"updated_at"`
 }
 
 // SaveState marshals the current targets and results to JSON and writes them
 // atomically to path (write to a temporary file, then rename).
 func SaveState(path string, targets []Target, results []CheckResult) error {
+	return saveState(path, targets, results, nil, nil)
+}
+
+func saveState(path string, targets []Target, results []CheckResult, history *IncidentHistory, open []IncidentProbe) error {
 	resultMap := make(map[string]CheckResult, len(results))
 	for _, r := range results {
 		resultMap[r.Target.Name] = r
 	}
 
 	state := MonitorState{
+		History: history, OpenIncidents: open,
 		Targets:   targets,
 		Results:   resultMap,
 		UpdatedAt: time.Now(),
@@ -95,7 +102,11 @@ func (m *Monitor) SaveStateToDisk() error {
 	}
 	m.saveMu.Lock()
 	defer m.saveMu.Unlock()
+	return m.saveSnapshot()
+}
 
+func (m *Monitor) saveSnapshot() error {
 	results := m.Status()
-	return SaveState(m.StatePath, m.targets, results)
+	history, open := m.alerts.incidentSnapshot(m.targets)
+	return saveState(m.StatePath, m.targets, results, history, open)
 }

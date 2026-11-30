@@ -17,6 +17,8 @@ import (
 	"github.com/google/uuid"
 )
 
+const currentManifestVersion = "2"
+
 type Manifest struct {
 	Version     string          `json:"version"`
 	ProjectName string          `json:"project_name"`
@@ -38,6 +40,7 @@ type ComponentInfo struct {
 }
 
 type Options struct {
+	SourceFiles []string
 	SkipDB      bool
 	SkipVolumes bool
 }
@@ -60,7 +63,7 @@ func CreateBackup(cfg *config.Config, database *db.DB, project *db.Project, back
 	}()
 
 	manifest := Manifest{
-		Version:     "1",
+		Version:     currentManifestVersion,
 		ProjectName: project.Name,
 		ProjectPath: project.ProjectPath,
 		Domain:      project.Domain,
@@ -86,7 +89,12 @@ func CreateBackup(cfg *config.Config, database *db.DB, project *db.Project, back
 		return nil, fmt.Errorf("backing up config files: %w", err)
 	}
 	manifest.Components = append(manifest.Components, configComponents...)
-	ui.Success("Configuration files backed up (%d files)", len(configComponents))
+	if len(opts.SourceFiles) > 0 {
+		if err := addSourceFiles(project.ProjectPath, backupDir, opts.SourceFiles, &manifest); err != nil {
+			return nil, fmt.Errorf("backing up source files: %w", err)
+		}
+	}
+	ui.Success("Configuration files backed up (%d files)", len(manifest.Components))
 
 	// Step: Dump databases
 	if !opts.SkipDB {
@@ -138,12 +146,13 @@ func CreateBackup(cfg *config.Config, database *db.DB, project *db.Project, back
 
 	// Record in database
 	record := &db.BackupRecord{
-		ID:        backupID,
-		ProjectID: project.ID,
-		Type:      backupType,
-		Trigger:   trigger,
-		Path:      backupDir,
-		SizeBytes: totalSize,
+		ID:             backupID,
+		ProjectID:      project.ID,
+		Type:           backupType,
+		Trigger:        trigger,
+		Path:           backupDir,
+		SizeBytes:      totalSize,
+		ManifestSHA256: fmt.Sprintf("%x", sha256.Sum256(manifestData)),
 	}
 	if err := database.CreateBackupRecord(record); err != nil {
 		// Database record failed — clean up orphaned backup directory

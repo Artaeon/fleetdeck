@@ -159,27 +159,15 @@ so you can always go back.`,
 
 		backupID := args[1]
 
-		// Find the backup — try prefix match
-		backups, err := d.ListBackupRecords(p.ID, 0)
+		record, err := d.ResolveBackupRecord(p.ID, backupID)
 		if err != nil {
 			return err
 		}
-		var found *backup.Manifest
-		var foundPath string
-		for _, b := range backups {
-			if strings.HasPrefix(b.ID, backupID) {
-				m, err := backup.ReadManifest(b.Path)
-				if err != nil {
-					continue
-				}
-				found = m
-				foundPath = b.Path
-				break
-			}
+		found, err := backup.ReadExpectedManifest(record.Path, record.ManifestSHA256)
+		if err != nil {
+			return fmt.Errorf("reading backup manifest: %w", err)
 		}
-		if found == nil {
-			return fmt.Errorf("backup %q not found for project %s", backupID, p.Name)
-		}
+		backupID = record.ID
 
 		force, _ := cmd.Flags().GetBool("force")
 		if !force {
@@ -192,29 +180,12 @@ so you can always go back.`,
 			}
 		}
 
-		// Auto-snapshot current state before restoring
+		snapshotTrigger := ""
 		if cfg.Backup.AutoSnapshot {
-			ui.Info("Creating snapshot of current state...")
-			_, err := backup.CreateBackup(cfg, d, p, "snapshot", "pre-restore", backup.Options{})
-			if err != nil {
-				return fmt.Errorf("creating pre-restore snapshot: %w; restore aborted", err)
-			} else {
-				ui.Success("Pre-restore snapshot created")
-			}
-			fmt.Println()
+			snapshotTrigger = "pre-restore"
 		}
-
-		noStart, _ := cmd.Flags().GetBool("no-start")
-		filesOnly, _ := cmd.Flags().GetBool("files-only")
-		volumesOnly, _ := cmd.Flags().GetBool("volumes-only")
-		dbOnly, _ := cmd.Flags().GetBool("db-only")
-
-		if err := backup.RestoreBackup(foundPath, p.ProjectPath, backup.RestoreOptions{
-			FilesOnly:   filesOnly,
-			VolumesOnly: volumesOnly,
-			DBOnly:      dbOnly,
-			NoStart:     noStart,
-		}); err != nil {
+		approval, _ := cmd.Flags().GetString("approval")
+		if err := backup.RestoreRegistered(cfg, d, p, record, restoreOptions(cmd), approval, snapshotTrigger); err != nil {
 			audit.Log("backup.restore", p.Name, err.Error(), false)
 			return fmt.Errorf("restoring backup: %w", err)
 		}
@@ -240,41 +211,28 @@ var backupDeleteCmd = &cobra.Command{
 		backupID := args[1]
 		force, _ := cmd.Flags().GetBool("force")
 
-		// Find backup by prefix
-		backups, err := d.ListBackupRecords(p.ID, 0)
+		b, err := d.ResolveBackupRecord(p.ID, backupID)
 		if err != nil {
 			return err
 		}
-
-		for _, b := range backups {
-			if !strings.HasPrefix(b.ID, backupID) {
-				continue
+		if !force {
+			fmt.Printf("Delete backup %s (%s, %s)? [y/N] ", b.ID, b.Type, b.CreatedAt.Format("2006-01-02 15:04"))
+			reader := bufio.NewReader(os.Stdin)
+			answer, _ := reader.ReadString('\n')
+			if strings.TrimSpace(strings.ToLower(answer)) != "y" {
+				ui.Info("Aborted")
+				return nil
 			}
-
-			if !force {
-				fmt.Printf("Delete backup %s (%s, %s)? [y/N] ",
-					b.ID[:minInt(12, len(b.ID))], b.Type, b.CreatedAt.Format("2006-01-02 15:04"))
-				reader := bufio.NewReader(os.Stdin)
-				answer, _ := reader.ReadString('\n')
-				if strings.TrimSpace(strings.ToLower(answer)) != "y" {
-					ui.Info("Aborted")
-					return nil
-				}
-			}
-
-			if err := os.RemoveAll(b.Path); err != nil {
-				ui.Warn("Could not remove backup files: %v", err)
-			}
-			if err := d.DeleteBackupRecord(b.ID); err != nil {
-				return err
-			}
-
-			audit.Log("backup.delete", p.Name, fmt.Sprintf("id=%s", b.ID[:minInt(12, len(b.ID))]), true)
-			ui.Success("Backup %s deleted", b.ID[:minInt(12, len(b.ID))])
-			return nil
 		}
-
-		return fmt.Errorf("backup %q not found for project %s", backupID, p.Name)
+		if err := os.RemoveAll(b.Path); err != nil {
+			return fmt.Errorf("removing backup files: %w", err)
+		}
+		if err := d.DeleteBackupRecord(b.ID); err != nil {
+			return err
+		}
+		audit.Log("backup.delete", p.Name, "id="+b.ID, true)
+		ui.Success("Backup %s deleted", b.ID)
+		return nil
 	},
 }
 
@@ -388,34 +346,27 @@ Requires the 'rclone' binary on PATH and a remote pre-configured via
 			return err
 		}
 
-		backups, err := d.ListBackupRecords(p.ID, 0)
-		if err != nil {
-			return err
-		}
-		if len(backups) == 0 {
-			return fmt.Errorf("no backups for %s; create one with 'fleetdeck backup create %s'", p.Name, p.Name)
-		}
-
-		record := backups[0] // default: most recent
-		recordPath := backups[0].Path
+		var record *db.BackupRecord
 		if len(args) == 2 {
-			found := false
-			for _, b := range backups {
-				if strings.HasPrefix(b.ID, args[1]) {
-					record = b
-					recordPath = b.Path
-					found = true
-					break
-				}
+			record, err = d.ResolveBackupRecord(p.ID, args[1])
+			if err != nil {
+				return err
 			}
-			if !found {
-				return fmt.Errorf("backup %q not found for project %s", args[1], p.Name)
+		} else {
+			backups, err := d.ListBackupRecords(p.ID, 1)
+			if err != nil {
+				return err
 			}
+			if len(backups) == 0 {
+				return fmt.Errorf("no backups for %s", p.Name)
+			}
+			record = backups[0]
 		}
+		recordPath := record.Path
 		// ReadManifest validates the manifest on disk before we start
 		// shipping bytes across the network — fail fast on a corrupt local
 		// backup rather than uploading garbage.
-		if _, err := backup.ReadManifest(recordPath); err != nil {
+		if _, err := backup.ReadExpectedManifest(recordPath, record.ManifestSHA256); err != nil {
 			return fmt.Errorf("reading manifest for backup %s: %w", record.ID[:minInt(12, len(record.ID))], err)
 		}
 
@@ -462,10 +413,8 @@ func init() {
 	backupListCmd.Flags().Bool("all", false, "Show full backup IDs")
 
 	backupRestoreCmd.Flags().BoolP("force", "f", false, "Skip confirmation prompt")
-	backupRestoreCmd.Flags().Bool("no-start", false, "Don't start project after restore")
-	backupRestoreCmd.Flags().Bool("files-only", false, "Restore only config files")
-	backupRestoreCmd.Flags().Bool("volumes-only", false, "Restore only volumes")
-	backupRestoreCmd.Flags().Bool("db-only", false, "Restore only databases")
+	addRestoreOptions(backupRestoreCmd)
+	backupRestoreCmd.Flags().String("approval", "", "One-time signed restore request ID")
 
 	backupDeleteCmd.Flags().BoolP("force", "f", false, "Skip confirmation prompt")
 

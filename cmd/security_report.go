@@ -42,13 +42,20 @@ func newSecurityReportCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if format == "pdf" && schedule.Edition != "weekly" {
-				return fmt.Errorf("PDF requires --edition weekly")
+			if format == "pdf" && schedule.Edition == "interval" {
+				return fmt.Errorf("PDF requires a calendar edition")
 			}
 			age, _ := cmd.Flags().GetDuration("max-age")
 			r, err := securityreport.BuildSources(inputs, observers, time.Now(), age)
 			if err != nil {
 				return err
+			}
+			if include, _ := cmd.Flags().GetBool("recovery"); include {
+				rc, err := config.Load(cfgFile)
+				if err != nil {
+					return err
+				}
+				r.Recovery = rc.Recovery.Reports(r.GeneratedAt)
 			}
 			controls, _ := cmd.Flags().GetString("control-evidence")
 			key, _ := cmd.Flags().GetString("control-public-key")
@@ -63,12 +70,12 @@ func newSecurityReportCmd() *cobra.Command {
 			}
 			if format == "pdf" {
 				var data []byte
-				data, err = r.WeeklyPDF(schedule, language)
+				data, err = r.CalendarPDF(schedule, language)
 				if err == nil {
 					_, err = cmd.OutOrStdout().Write(data)
 				}
 			} else if format == "json" {
-				if schedule.Edition == "weekly" {
+				if schedule.Edition != "interval" {
 					err = json.NewEncoder(cmd.OutOrStdout()).Encode(r.Week(schedule))
 				} else {
 					err = json.NewEncoder(cmd.OutOrStdout()).Encode(r)
@@ -121,11 +128,12 @@ func newSecurityReportCmd() *cobra.Command {
 			return securityreport.Deliver(state, r, language, interval, providers)
 		},
 	}
+	c.Flags().Bool("recovery", false, "Include application recovery objectives from the configured evidence directory")
 	c.Flags().StringArray("observer-input", nil, "Enrolled node=/private/observer-record.json from capture-observer (repeatable)")
 	c.Flags().StringArray("input", nil, "Explicit neutral-label=/private/scanner-state.json (repeat for each expected host)")
 	c.Flags().String("language", "en", "Report language: en or de")
-	c.Flags().String("format", "text", "Output: text, json or weekly pdf")
-	c.Flags().String("edition", "interval", "Delivery policy: interval, daily changes, or weekly audit")
+	c.Flags().String("format", "text", "Output: text, json or calendar pdf")
+	c.Flags().String("edition", "interval", "Delivery policy: interval, daily, weekly or monthly")
 	c.Flags().String("timezone", "UTC", "IANA timezone for calendar editions")
 	c.Flags().Int("hour", 8, "Local delivery hour (0–23); delayed runs catch up")
 	c.Flags().String("week-start", "Monday", "First day of the weekly reporting period")
@@ -139,6 +147,8 @@ func newSecurityReportCmd() *cobra.Command {
 	c.Flags().Bool("notify", false, "Send a compact report through configured channels")
 	c.Flags().String("delivery-state", "", "Separate private report-delivery state file")
 	c.Flags().Duration("interval", 7*24*time.Hour, "Minimum interval per successful notification channel")
+	c.Flags().String("telegram-view-dir", "", "Publish aggregate delivery and security counts for the read-only Telegram service")
+	c.Flags().Bool("telegram-pdf", false, "Send and silently pin a PDF every eligible calendar period in the enrolled Telegram chat")
 	c.Flags().String("telegram-config", "", "Private Telegram JSON file")
 	c.Flags().String("smtp-config", "", "Private SMTP JSON file")
 	return c
@@ -157,6 +167,14 @@ func reportSchedule(cmd *cobra.Command) (securityreport.Schedule, error) {
 	}
 	if archive != "" && (edition != "weekly" || channel == "telegram" || !filepath.IsAbs(archive)) {
 		return securityreport.Schedule{}, fmt.Errorf("PDF archives require a weekly email and an absolute private directory")
+	}
+	tgPDF, _ := cmd.Flags().GetBool("telegram-pdf")
+	view, _ := cmd.Flags().GetString("telegram-view-dir")
+	if view != "" && (!tgPDF || !filepath.IsAbs(view)) {
+		return securityreport.Schedule{}, fmt.Errorf("--telegram-view-dir requires --telegram-pdf and an absolute directory")
+	}
+	if tgPDF && (edition == "interval" || channel == "email") {
+		return securityreport.Schedule{}, fmt.Errorf("--telegram-pdf requires a calendar edition and Telegram channel")
 	}
 	if edition == "interval" {
 		return securityreport.Schedule{Edition: edition}, nil
@@ -181,7 +199,7 @@ func reportSchedule(cmd *cobra.Command) (securityreport.Schedule, error) {
 	if cmd.Flags().Changed("interval") {
 		return securityreport.Schedule{}, fmt.Errorf("--interval belongs to the interval edition")
 	}
-	s := securityreport.Schedule{FirstDate: first, ArchiveDir: archive, Edition: edition, Hour: hour, Weekday: day, Location: loc}
+	s := securityreport.Schedule{TelegramViewDir: view, TelegramPDF: tgPDF, FirstDate: first, ArchiveDir: archive, Edition: edition, Hour: hour, Weekday: day, Location: loc}
 	return s, s.Validate()
 }
 

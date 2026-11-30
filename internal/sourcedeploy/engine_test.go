@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"github.com/fleetdeck/fleetdeck/internal/compose"
 	"io"
 	"os"
 	"path/filepath"
@@ -124,22 +125,13 @@ func fixture(t *testing.T) (*Engine, *fixtureRunner, string, string) {
 	runner := &fixtureRunner{t: t, path: path, expectedSecret: "SECRET=server-value\n"}
 	e.Runner = runner
 	e.PrepareEdge = func(context.Context, string, string) error { return nil }
-	e.Backup = func(c *config.Config, d *db.DB, p *db.Project) (*db.BackupRecord, error) {
+	e.Backup = func(c *config.Config, d *db.DB, p *db.Project, files []string) (*db.BackupRecord, error) {
 		runner.events = append(runner.events, "backup")
 		old, _ := os.ReadFile(filepath.Join(path, "app.txt"))
 		if string(old) != "old source" {
 			t.Fatal("changed project before backup")
 		}
-		dir := filepath.Join(c.Backup.BasePath, "fixture-snapshot")
-		os.MkdirAll(dir, 0700)
-		components, err := backup.BackupConfigFiles(path, dir)
-		if err != nil {
-			return nil, err
-		}
-		m := backup.Manifest{Version: "1", ProjectName: p.Name, ProjectPath: p.ProjectPath, Components: components}
-		data, _ := json.Marshal(m)
-		os.WriteFile(filepath.Join(dir, "manifest.json"), data, 0600)
-		return &db.BackupRecord{ID: "fixture-snapshot", ProjectID: p.ID, Path: dir}, nil
+		return backup.CreateBackup(c, d, p, "snapshot", "source-deploy", backup.Options{SkipDB: true, SkipVolumes: true, SourceFiles: files})
 	}
 	src := t.TempDir()
 	put(t, src, "compose.yaml", "services: {app: {image: 'example/app:1', env_file: '.env'}}\n")
@@ -162,7 +154,7 @@ func TestServerBackupPrecedesUpdateAndExistingSecretsWin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !result.Healthy || result.BackupID != "fixture-snapshot" {
+	if !result.Healthy || result.BackupID == "" {
 		t.Fatal(result)
 	}
 	if strings.Join(r.events, ",") != "backup,build,up" {
@@ -176,11 +168,15 @@ func TestServerBackupPrecedesUpdateAndExistingSecretsWin(t *testing.T) {
 	if string(code) != "new source" {
 		t.Fatal("source not applied")
 	}
-	before, _ := os.ReadFile(filepath.Join(e.Config.Backup.BasePath, "fixture-snapshot/config/app.txt"))
+	record, err := e.DB.GetBackupRecord(result.BackupID)
+	if err != nil || record.ManifestSHA256 == "" {
+		t.Fatalf("missing pinned snapshot: %v", err)
+	}
+	before, _ := os.ReadFile(filepath.Join(record.Path, "config", "app.txt"))
 	if string(before) != "old source" {
 		t.Fatal("old source absent from snapshot")
 	}
-	checks, err := backup.VerifyBackup(filepath.Join(e.Config.Backup.BasePath, "fixture-snapshot"))
+	checks, err := backup.VerifyExpectedBackup(record.Path, record.ManifestSHA256)
 	if err != nil || backup.HasFailures(checks) {
 		t.Fatal("snapshot not verifiable", err)
 	}
@@ -190,7 +186,7 @@ func TestFailedBackupOrBuildNeverReplacesLiveSource(t *testing.T) {
 		t.Run(failure, func(t *testing.T) {
 			e, r, path, src := fixture(t)
 			if failure == "backup" {
-				e.Backup = func(*config.Config, *db.DB, *db.Project) (*db.BackupRecord, error) {
+				e.Backup = func(*config.Config, *db.DB, *db.Project, []string) (*db.BackupRecord, error) {
 					return nil, fmt.Errorf("fixture backup failure")
 				}
 			}
@@ -199,8 +195,8 @@ func TestFailedBackupOrBuildNeverReplacesLiveSource(t *testing.T) {
 			}
 			if failure == "integrity" {
 				good := e.Backup
-				e.Backup = func(c *config.Config, d *db.DB, p *db.Project) (*db.BackupRecord, error) {
-					record, err := good(c, d, p)
+				e.Backup = func(c *config.Config, d *db.DB, p *db.Project, files []string) (*db.BackupRecord, error) {
+					record, err := good(c, d, p, files)
 					if err == nil {
 						os.WriteFile(filepath.Join(record.Path, "config/.env"), []byte("corrupt"), 0600)
 					}
@@ -246,7 +242,7 @@ func TestInitialDeploymentRegistersAccountAndSeedsOnlyExplicitEnv(t *testing.T) 
 	created := false
 	e.CreateUser = func(name, path string) error { created = true; return os.MkdirAll(path, 0750) }
 	r.expectedSecret = "SECRET=local-development\n"
-	e.Backup = func(*config.Config, *db.DB, *db.Project) (*db.BackupRecord, error) {
+	e.Backup = func(*config.Config, *db.DB, *db.Project, []string) (*db.BackupRecord, error) {
 		t.Fatal("initial empty project should not pretend to have a backup")
 		return nil, nil
 	}
@@ -284,10 +280,7 @@ func TestBuildIgnoresPrivateReferencesAfterUserNegations(t *testing.T) {
 	put(t, stage, "api/.dockerignore", "*.txt\n!private.conf\n")
 	m := model{Services: map[string]serviceModel{"app": {}}}
 	s := m.Services["app"]
-	s.Build = &struct {
-		Context    string `json:"context"`
-		Dockerfile string `json:"dockerfile"`
-	}{Context: filepath.Join(stage, "api"), Dockerfile: "Dockerfile"}
+	s.Build = &compose.BuildModel{Context: filepath.Join(stage, "api"), Dockerfile: "Dockerfile"}
 	m.Services["app"] = s
 	files, err := protectBuildContexts(stage, m, []string{"api/private.conf", "data"})
 	if err != nil {

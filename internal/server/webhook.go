@@ -10,6 +10,7 @@ import (
 	"github.com/fleetdeck/fleetdeck/internal/edge"
 	"io"
 	"log"
+	"maps"
 	"net/http"
 	"os"
 	"os/exec"
@@ -19,6 +20,8 @@ import (
 
 	"github.com/fleetdeck/fleetdeck/internal/compose"
 	"github.com/fleetdeck/fleetdeck/internal/db"
+	"github.com/fleetdeck/fleetdeck/internal/deploy"
+	"github.com/fleetdeck/fleetdeck/internal/health"
 	"github.com/google/uuid"
 	"gopkg.in/yaml.v3"
 )
@@ -74,19 +77,6 @@ func (s *Server) handleGitHubWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Dedupe redeliveries by X-GitHub-Delivery. GitHub retries webhooks
-	// when our response times out, which is routine for multi-minute
-	// deploys — without this check we'd start a second parallel deploy
-	// of the same commit every 10 seconds until the first one finished.
-	if deliveryID := r.Header.Get("X-GitHub-Delivery"); s.webhookDedup != nil && s.webhookDedup.seenRecently(deliveryID) {
-		writeJSON(w, map[string]string{
-			"status":   "ignored",
-			"reason":   "duplicate delivery",
-			"delivery": deliveryID,
-		})
-		return
-	}
-
 	var payload githubPushPayload
 	if err := json.Unmarshal(body, &payload); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON payload")
@@ -115,26 +105,49 @@ func (s *Server) handleGitHubWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	commitSHA := payload.After
-	if len(commitSHA) > 12 {
-		commitSHA = commitSHA[:12]
+	if !commitIdentity.MatchString(payload.After) {
+		writeError(w, http.StatusBadRequest, "invalid deployment commit identity")
+		return
 	}
+	r.SetPathValue("name", project.Name)
+	s.auditMutation(w, r, "github-webhook", func(w http.ResponseWriter, r *http.Request) {
+		if !s.allowSourceDeployment(w, project.Name) {
+			return
+		}
+		// Dedupe redeliveries by X-GitHub-Delivery. GitHub retries webhooks
+		// when our response times out, which is routine for multi-minute
+		// deploys — without this check we'd start a second parallel deploy
+		// of the same commit every 10 seconds until the first one finished.
+		if deliveryID := r.Header.Get("X-GitHub-Delivery"); s.webhookDedup != nil && s.webhookDedup.seenRecently(deliveryID) {
+			writeJSON(w, map[string]string{
+				"status":   "ignored",
+				"reason":   "duplicate delivery",
+				"delivery": deliveryID,
+			})
+			return
+		}
 
-	// Start async deployment, tracked via asyncJobs so Shutdown waits
-	// for it before closing the DB handle. The context is the server's
-	// shutdownCtx, which runDeployment threads through to every
-	// exec.CommandContext so a SIGTERM mid-deploy cancels git / docker
-	// subprocesses instead of letting them run to completion against
-	// a DB that is about to close.
-	p := project
-	sha := payload.After
-	s.goAsyncJob(func(ctx context.Context) { s.runDeployment(ctx, p, sha, commitSHA) })
+		commitSHA := payload.After
+		if len(commitSHA) > 12 {
+			commitSHA = commitSHA[:12]
+		}
 
-	writeJSON(w, map[string]string{
-		"status":      "deploying",
-		"project":     project.Name,
-		"commit":      commitSHA,
-		"environment": targetEnv,
+		// Start async deployment, tracked via asyncJobs so Shutdown waits
+		// for it before closing the DB handle. The context is the server's
+		// shutdownCtx, which runDeployment threads through to every
+		// exec.CommandContext so a SIGTERM mid-deploy cancels git / docker
+		// subprocesses instead of letting them run to completion against
+		// a DB that is about to close.
+		p := project
+		sha := payload.After
+		s.goAsyncJob(func(ctx context.Context) { s.runDeployment(ctx, p, sha, commitSHA) })
+
+		writeJSON(w, map[string]string{
+			"status":      "deploying",
+			"project":     project.Name,
+			"commit":      commitSHA,
+			"environment": targetEnv,
+		})
 	})
 }
 
@@ -150,6 +163,9 @@ func (s *Server) handleManualDeploy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !s.allowSourceDeployment(w, p.Name) {
+		return
+	}
 	proj := p
 	s.goAsyncJob(func(ctx context.Context) { s.runDeployment(ctx, proj, "", "manual") })
 
@@ -217,9 +233,10 @@ func (s *Server) runDeployment(ctx context.Context, p *db.Project, fullSHA, shor
 		Status:    "deploying",
 		StartedAt: time.Now(),
 	}
-	s.db.CreateDeployment(dep)
-	s.db.UpdateProjectStatus(p.Name, "deploying")
-
+	if err := s.db.CreateDeployment(dep); err != nil {
+		log.Printf("cannot reserve deployment: %v", err)
+		return
+	}
 	// Report deployment status to GitHub
 	reportStatus := s.reportDeploymentStatus(p.GitHubRepo, fullSHA, "production")
 	defer func() {
@@ -228,34 +245,47 @@ func (s *Server) runDeployment(ctx context.Context, p *db.Project, fullSHA, shor
 
 	var logBuf strings.Builder
 
-	// Record current container image IDs for rollback
-	logBuf.WriteString("=== Pre-deployment State ===\n")
-	previousImages := captureContainerImages(p.ProjectPath)
-	if len(previousImages) > 0 {
-		for svc, img := range previousImages {
-			logBuf.WriteString(fmt.Sprintf("  %s: %s\n", svc, img))
+	fail := func(message string) {
+		logBuf.WriteString(message + "\n")
+		s.finishDeployment(dep, "failed", logBuf.String(), p.Name)
+	}
+	lock, err := deploy.AcquireLock(p.ProjectPath)
+	if err != nil {
+		if err := s.db.UpdateDeployment(dep.ID, "failed", "Cannot reserve project for deployment."); err != nil {
+			log.Printf("cannot complete blocked deployment: %v", err)
 		}
-	} else {
-		logBuf.WriteString("  (no running containers)\n")
+		return
 	}
-
-	// Step 1: git pull
-	logBuf.WriteString("\n=== Git Pull ===\n")
-	if err := runStep(ctx, p.ProjectPath, stepTimeoutGitPull, &logBuf, "git", "pull", "--ff-only"); err != nil {
-		logBuf.WriteString(fmt.Sprintf("git pull failed: %v\n", err))
-		s.finishDeployment(dep, "failed", logBuf.String(), p.Name)
+	defer lock.Release()
+	if err := s.db.UpdateProjectStatus(p.Name, "deploying"); err != nil {
+		s.finishDeployment(dep, "failed", "Cannot mark project as deploying.", p.Name)
 		return
 	}
 
-	// Step 2: validate compose configuration
-	logBuf.WriteString("\n=== Compose Config Validation ===\n")
-	if err := compose.Validate(p.ProjectPath); err != nil {
-		logBuf.WriteString(fmt.Sprintf("validation failed: %v\n", err))
-		s.finishDeployment(dep, "failed", logBuf.String(), p.Name)
+	lastEvidence, err := s.db.LastRuntimeEvidence(p.ID)
+	if err != nil {
+		fail("Cannot read previous runtime evidence.")
 		return
 	}
-	logBuf.WriteString("Compose configuration is valid.\n")
-
+	previous, err := captureRollback(ctx, p.ProjectPath, lastEvidence)
+	if err != nil {
+		fail(err.Error())
+		return
+	}
+	sha, err := advanceWebCommit(ctx, p.ProjectPath, fullSHA, &logBuf)
+	if err != nil {
+		fail(err.Error())
+		return
+	}
+	if err = s.db.SetDeploymentCommit(dep.ID, sha); err != nil {
+		fail("Cannot record verified commit.")
+		return
+	}
+	if err = compose.CheckPlan(ctx, p.ProjectPath, ""); err != nil {
+		fail("Deployment policy: " + err.Error())
+		return
+	}
+	logBuf.WriteString("Verified source revision: " + sha + "\n")
 	// Step 3: docker compose build
 	logBuf.WriteString("\n=== Docker Compose Build ===\n")
 	if err := runStep(ctx, p.ProjectPath, stepTimeoutComposeBuild, &logBuf, "docker", "compose", "build"); err != nil {
@@ -264,6 +294,18 @@ func (s *Server) runDeployment(ctx context.Context, p *db.Project, fullSHA, shor
 		return
 	}
 
+	// Resolve non-buildable dependencies before freezing all candidate image identities.
+	if err := runStep(ctx, p.ProjectPath, stepTimeoutComposeBuild, &logBuf, "docker", "compose", "pull", "--ignore-buildable"); err != nil {
+		fail("Cannot prepare dependency images.")
+		return
+	}
+	inspectCtx, cancelInspect := context.WithTimeout(ctx, time.Minute)
+	expected, modelSHA, err := candidateImages(inspectCtx, p.ProjectPath, previous.name)
+	cancelInspect()
+	if err != nil {
+		fail(err.Error())
+		return
+	}
 	// Load .fleetdeck.yml hooks
 	fdCfg := loadFleetdeckConfig(p.ProjectPath)
 
@@ -282,15 +324,15 @@ func (s *Server) runDeployment(ctx context.Context, p *db.Project, fullSHA, shor
 
 	// Step 4b: docker compose up -d
 	logBuf.WriteString("\n=== Docker Compose Up ===\n")
-	if err := runStep(ctx, p.ProjectPath, stepTimeoutComposeUp, &logBuf, "docker", "compose", "up", "-d"); err != nil {
+	if err := runStep(ctx, p.ProjectPath, stepTimeoutComposeUp, &logBuf, "docker", "compose", "up", "-d", "--no-build", "--pull", "never", "--remove-orphans"); err != nil {
 		logBuf.WriteString(fmt.Sprintf("compose up failed: %v\n", err))
-		s.finishDeployment(dep, "failed", logBuf.String(), p.Name)
+		s.finishWebRecovery(dep, p, previous, &logBuf)
 		return
 	}
 
 	// Step 5: Health check with rollback
 	logBuf.WriteString("\n=== Health Check ===\n")
-	report := waitForHealthy(p.ProjectPath, 30*time.Second)
+	report := waitForHealthy(ctx, p.ProjectPath, 30*time.Second)
 	if report != nil && report.Healthy {
 		logBuf.WriteString("All services healthy.\n")
 
@@ -301,14 +343,23 @@ func (s *Server) runDeployment(ctx context.Context, p *db.Project, fullSHA, shor
 			if err := runStep(ctx, p.ProjectPath, stepTimeoutComposeExec, &logBuf,
 				"docker", "compose", "exec", "-T", "app", "sh", "-c", fdCfg.Hooks.PostDeploy); err != nil {
 				logBuf.WriteString(fmt.Sprintf("post-deploy hook failed: %v\n", err))
-				s.finishDeployment(dep, "failed", logBuf.String(), p.Name)
+				s.finishWebRecovery(dep, p, previous, &logBuf)
 				return
 			}
 			logBuf.WriteString("Post-deploy hook completed.\n")
 		}
 
+		images, err := runningImages(ctx, p.ProjectPath)
+		if err != nil || !maps.Equal(expected, images) {
+			logBuf.WriteString("Running services do not match the reserved image identities.\n")
+			s.finishWebRecovery(dep, p, previous, &logBuf)
+			return
+		}
+		for svc, id := range images {
+			fmt.Fprintf(&logBuf, "Verified running image %s %s\n", svc, id)
+		}
 		logBuf.WriteString("\nDeployment successful!\n")
-		s.finishDeployment(dep, "success", logBuf.String(), p.Name)
+		s.finishWebDeployment(dep, "success", logBuf.String(), images, modelSHA)
 		return
 	}
 
@@ -321,164 +372,58 @@ func (s *Server) runDeployment(ctx context.Context, p *db.Project, fullSHA, shor
 		logBuf.WriteString("  Could not determine health status.\n")
 	}
 
-	if len(previousImages) == 0 {
-		logBuf.WriteString("\nNo previous images to rollback to — skipping rollback.\n")
-		logBuf.WriteString("\nDeployment completed with health warnings.\n")
-		s.finishDeployment(dep, "success", logBuf.String(), p.Name)
-		return
-	}
-
-	logBuf.WriteString("\n=== Automatic Rollback ===\n")
-	logBuf.WriteString("Services unhealthy after 30s — rolling back to previous images.\n")
-
-	// Rollback: docker compose up -d to restart with previous state.
-	// We do git checkout to restore the previous compose file state.
-	// Rollback uses the parent context (not ctx) deliberately: when
-	// the deploy was cancelled via SIGTERM, ctx is already Done and
-	// the rollback would be a no-op. Use a fresh Background context
-	// with a short timeout so rollback still gets a chance to run.
-	rollbackCtx, rollbackCancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer rollbackCancel()
-
-	if err := runStep(rollbackCtx, p.ProjectPath, stepTimeoutGitCheckout, &logBuf,
-		"git", "checkout", "HEAD~1", "--", "docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml"); err != nil {
-		// Git checkout may fail if some files don't exist — that's OK, try compose up anyway.
-		logBuf.WriteString(fmt.Sprintf("  git checkout previous compose files returned: %v (continuing)\n", err))
-	}
-
-	if err := runStep(rollbackCtx, p.ProjectPath, stepTimeoutComposeUp, &logBuf, "docker", "compose", "up", "-d"); err != nil {
-		logBuf.WriteString(fmt.Sprintf("  rollback compose up failed: %v\n", err))
-		logBuf.WriteString("\nDeployment failed and rollback failed.\n")
-		s.finishDeployment(dep, "failed", logBuf.String(), p.Name)
-		return
-	}
-
-	// Restore working tree to current HEAD after rollback (best-effort,
-	// uses the rollback context so it also bounded by the 2-min budget).
-	restoreCmd := exec.CommandContext(rollbackCtx, "git", "checkout", "HEAD", "--", ".")
-	restoreCmd.Dir = p.ProjectPath
-	restoreCmd.CombinedOutput() // best-effort
-
-	logBuf.WriteString("\nRolled back to previous state. Deployment marked as failed.\n")
-	s.finishDeployment(dep, "failed", logBuf.String(), p.Name)
+	s.finishWebRecovery(dep, p, previous, &logBuf)
 }
 
-// captureContainerImages records the current image ID for each running
-// container in the compose project, used for rollback decisions.
-func captureContainerImages(projectPath string) map[string]string {
-	cmd := exec.Command("docker", "compose", "ps", "--format", "json")
-	cmd.Dir = projectPath
-	out, err := cmd.Output()
-	if err != nil {
-		return nil
-	}
-
-	images := make(map[string]string)
-	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-		if line == "" {
-			continue
+func waitForHealthy(ctx context.Context, dir string, timeout time.Duration) *health.HealthReport {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	var last *health.HealthReport
+	for {
+		r, err := health.CheckProjectContext(ctx, dir)
+		if err == nil {
+			for _, svc := range r.Services {
+				if !svc.ReadinessProbe {
+					r.Healthy = false
+					r.Errors = append(r.Errors, svc.Name+" lacks a readiness probe")
+				}
+			}
+			last = r
+			if r.Healthy {
+				return r
+			}
+		} else {
+			last = nil
 		}
-		var entry struct {
-			Name  string `json:"Name"`
-			Image string `json:"Image"`
-		}
-		if err := json.Unmarshal([]byte(line), &entry); err != nil {
-			continue
-		}
-		if entry.Name != "" && entry.Image != "" {
-			images[entry.Name] = entry.Image
-		}
-	}
-	return images
-}
-
-// waitForHealthy polls the project's container health for up to the given
-// duration, returning the final health report.
-func waitForHealthy(projectPath string, timeout time.Duration) *healthReport {
-	deadline := time.Now().Add(timeout)
-	var last *healthReport
-
-	for time.Now().Before(deadline) {
-		r := checkProjectHealth(projectPath)
-		last = r
-		if r != nil && r.Healthy {
-			return r
-		}
-		time.Sleep(2 * time.Second)
-	}
-
-	// One final check.
-	if r := checkProjectHealth(projectPath); r != nil {
-		return r
-	}
-	return last
-}
-
-// healthReport is a lightweight health report used internally by the webhook
-// deployment pipeline (mirrors health.HealthReport but avoids the import to
-// keep the server package self-contained for testing).
-type healthReport struct {
-	Healthy bool
-	Errors  []string
-}
-
-func checkProjectHealth(projectPath string) *healthReport {
-	cmd := exec.Command("docker", "compose", "ps", "--format", "json")
-	cmd.Dir = projectPath
-	out, err := cmd.Output()
-	if err != nil {
-		return nil
-	}
-
-	report := &healthReport{Healthy: true}
-	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-	if len(lines) == 0 || (len(lines) == 1 && lines[0] == "") {
-		report.Healthy = false
-		report.Errors = append(report.Errors, "no containers found")
-		return report
-	}
-
-	for _, line := range lines {
-		if line == "" {
-			continue
-		}
-		var entry struct {
-			Name   string `json:"Name"`
-			State  string `json:"State"`
-			Health string `json:"Health"`
-		}
-		if err := json.Unmarshal([]byte(line), &entry); err != nil {
-			continue
-		}
-
-		state := strings.ToLower(entry.State)
-		hlth := strings.ToLower(entry.Health)
-
-		if hlth == "unhealthy" || state == "restarting" {
-			report.Healthy = false
-			report.Errors = append(report.Errors, fmt.Sprintf("%s is %s", entry.Name, state))
-		} else if state != "running" {
-			report.Healthy = false
-			report.Errors = append(report.Errors, fmt.Sprintf("%s has state %q", entry.Name, state))
+		select {
+		case <-ctx.Done():
+			return last
+		case <-time.After(2 * time.Second):
 		}
 	}
-	return report
 }
 
 func (s *Server) finishDeployment(dep *db.Deployment, status, logOutput, projectName string) {
-	dep.Status = status
-	if err := s.db.UpdateDeployment(dep.ID, status, logOutput); err != nil {
-		log.Printf("failed to update deployment %s: %v", dep.ID, err)
-	}
+	s.finishWebDeployment(dep, status, logOutput, nil, "")
+}
 
-	finalStatus := "running"
-	if status == "failed" {
-		finalStatus = "error"
+func (s *Server) finishWebDeployment(dep *db.Deployment, status, message string, images map[string]string, modelSHA string) {
+	projectStatus := "error"
+	if status == "success" || len(images) > 0 {
+		projectStatus = "running"
 	}
-	s.db.UpdateProjectStatus(projectName, finalStatus)
+	dep.Status = "failed"
+	if err := s.db.FinishWebDeployment(dep, status, message, projectStatus, images, modelSHA); err != nil {
+		log.Printf("cannot durably finish deployment %s: %v", dep.ID, err)
+		return
+	}
+	dep.Status = status
 }
 
 func (s *Server) findProjectByRepo(repoName string) *db.Project {
+	if strings.TrimSpace(repoName) == "" {
+		return nil
+	}
 	projects, err := s.db.ListProjects()
 	if err != nil {
 		return nil

@@ -1,0 +1,64 @@
+x-fleetdeck:
+  edge-network: fleetdeck-{{.Name}}-edge
+services:
+  app:
+    labels:
+      - "traefik.enable=${FLEETDECK_PUBLIC:-false}"
+      - "traefik.docker.network=fleetdeck-{{.Name}}-edge"
+      - "traefik.http.routers.{{.Name}}.rule=Host(`{{.Domain}}`)"
+      - "traefik.http.routers.{{.Name}}.entrypoints=websecure"
+      - "traefik.http.routers.{{.Name}}.tls=true"
+      - "traefik.http.routers.{{.Name}}.tls.certresolver=letsencrypt"
+      - "traefik.http.services.{{.Name}}.loadbalancer.server.port=80"
+    image: alextselegidis/easyappointments:1.6.1@sha256:6d3a927dc16db11827018bcbc708e6ee7d4be7f577e5d0967e90a1b08b71e2e0
+    cap_drop: [NET_RAW]
+    networks: [default, database]
+    environment:
+      BASE_URL: https://{{.Domain}}
+      DEBUG_MODE: "FALSE"
+      DB_HOST: mysql
+      DB_NAME: appointments
+      DB_USERNAME: appointments
+      DB_PASSWORD: ${DB_PASSWORD:?required}
+    depends_on:
+      mysql: {condition: service_healthy}
+    volumes: [appointment-storage:/var/www/html/storage]
+    healthcheck:
+      test: ["CMD", "php", "-r", "exit(@file_get_contents('http://127.0.0.1/index.php/installation', false, stream_context_create(['http'=>['follow_location'=>0,'timeout'=>4]])) === false ? 1 : 0);"]
+      interval: 30s
+      timeout: 8s
+      retries: 4
+    ports:
+      - "127.0.0.1::80"
+    restart: unless-stopped
+    pids_limit: 256
+    mem_limit: 512m
+    security_opt: [no-new-privileges:true]
+  mysql:
+    image: mysql:8.4@sha256:8c233bad33d520a7aae1c1e619c3a9775f4a1ba2d463d692fada04ec7f40be00
+    restart: unless-stopped
+    pids_limit: 512
+    mem_limit: 768m
+    security_opt: [no-new-privileges:true]
+    cap_drop: [NET_RAW]
+    labels: ["io.fleetdeck.backup.database=mysql", "traefik.enable=false"]
+    networks: [database]
+    environment:
+      MYSQL_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:?required}
+      MYSQL_DATABASE: appointments
+      MYSQL_USER: appointments
+      MYSQL_PASSWORD: ${DB_PASSWORD:?required}
+    volumes: [db-data:/var/lib/mysql]
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "--host=127.0.0.1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+volumes:
+  db-data: {}
+  appointment-storage: {}
+networks:
+  default:
+    name: fleetdeck-{{.Name}}-edge
+    external: true
+  database: {internal: true}

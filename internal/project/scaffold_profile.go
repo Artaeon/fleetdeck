@@ -49,6 +49,9 @@ func ScaffoldFromProfile(projectPath string, profile *profiles.Profile, tmpl *te
 	}
 
 	// Write .gitignore
+	if err := os.WriteFile(filepath.Join(projectPath, ".dockerignore"), []byte(dockerIgnore), 0644); err != nil {
+		return err
+	}
 	if err := os.WriteFile(filepath.Join(projectPath, ".gitignore"), []byte(tmpl.GitIgnore), 0644); err != nil {
 		return err
 	}

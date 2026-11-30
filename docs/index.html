@@ -45,8 +45,7 @@
           </h1>
           <p class="intro">
             Take a Docker Compose project from your laptop to your Linux server.
-            Keep secrets private, back up before updates, and see what is
-            running.
+            Keep secrets on the server, verify a backup before updating, and trace deployment and recovery evidence through the monitoring panel.
           </p>
           <div class="actions">
             <a
@@ -216,9 +215,7 @@
               <span class="card-icon" aria-hidden="true">↗</span>
               <h3>Health &amp; activity alerts</h3>
               <p>
-                Telegram and email notifications, SSH activity summaries and
-                Prometheus metrics. Distinguish an HTTP failure from a
-                Cloudflare challenge.
+                Follow an incident from detection through recovery. Telegram alerts include observed SSH login steps. Private commands show scan coverage and report delivery.
               </p>
               <a
                 href="https://github.com/Artaeon/fleetdeck/blob/main/docs/NOTIFICATIONS.md"
@@ -229,8 +226,7 @@
               <span class="card-icon" aria-hidden="true">◉</span>
               <h3>Update &amp; CVE watcher</h3>
               <p>
-                Scheduled release/package checks, Trivy scans and runtime
-                findings. Notify on changes. Failed checks remain unknown.
+                Review package updates, Trivy findings and runtime settings. Daily, weekly and monthly PDFs show which hosts were checked and where measurements are missing.
               </p>
               <a
                 href="https://github.com/Artaeon/fleetdeck/blob/main/docs/SECURITY_WATCHER.md"
@@ -241,8 +237,7 @@
               <span class="card-icon" aria-hidden="true">⇄</span>
               <h3>Reviewed release jobs</h3>
               <p>
-                A separate workflow for immutable images, explicit migration
-                steps and controlled release recovery on the server.
+                Immutable images and explicit migration jobs support a signed rehearsal on an enrolled recovery worker. Native restores can require approval from two security-key holders.
               </p>
               <a
                 href="https://github.com/Artaeon/fleetdeck/blob/main/docs/RELEASE_JOBS.md"
@@ -285,7 +280,7 @@
             <h3>Configured, not assumed</h3>
             <p>
               Enable SSH MFA, enroll passkeys, connect SMTP/Telegram, schedule
-              the security watcher and configure offsite backups explicitly.
+              the security watcher and configure offsite backups explicitly. <a href="https://github.com/Artaeon/fleetdeck/blob/main/docs/SECURITY_REPORTS.md">Configure report delivery ↗</a>
             </p>
           </div>
           <div>

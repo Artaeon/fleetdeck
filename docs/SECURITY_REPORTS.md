@@ -27,7 +27,7 @@ do not grant a reporting identity an administrator SSH key or Docker access.
   Missing/ambiguous container-to-image coverage cannot count as a clean inventory.
   A stale observation also cannot clear a previously pending restart.
 - A preceding observation within 26 hours, when available. The watcher retains
-  at most 56 count-only observations. Old states remain readable but cannot supply
+  at most 1,024 count-only observations. Old states remain readable but cannot supply
   history they never recorded. Lower counts do not prove a particular fix: an
   application may have stopped, the scan database may have changed, or a check
   may be incomplete.
@@ -95,10 +95,10 @@ endpoint. Use a dedicated service identity and narrowly scoped read permissions
 where practical. These process restrictions are not protection from a compromised
 host administrator or hosting provider.
 
-## Daily changes and weekly reviews
+## Daily, weekly and monthly reviews
 
 Calendar editions share the existing recipient-bound delivery queue. Supply a
-separate state file per edition. The daily edition records a quiet first baseline,
+separate state file per edition. By default the daily edition records a quiet first baseline,
 then sends at most one summary per local day when actionable findings or control
 coverage change, including recoveries. The first observation with outstanding
 risks sends immediately once the daily hour is reached. Scan timestamps alone
@@ -110,6 +110,10 @@ configured weekday. The headline counts describe the current assessment at the
 printed issue time. The evidence table counts the latest recorded scan of each
 reporting host per date. Missing observations have no numeric value. Findings
 count occurrences across the fleet; a lower count alone cannot prove a fix.
+The monthly edition covers the previous full calendar month and becomes due on the first day of the next month. The daily PDF covers the previous completed local date. All three editions distinguish the issue-time assessment from historical counts. At an hourly scan cadence, the 1,024-observation history covers more than 42 days. Older installations retain the days they actually captured.
+
+Each calendar report counts dates on which all, some or none of the enrolled hosts supplied a measurement. Each host lists its longest consecutive run of local dates with missing observations. If two gaps have equal length the earlier one is shown. These gaps measure scan coverage. Application outages have a separate incident timeline. The JSON calendar editions expose `day_coverage`, `observed_days_per_host` and `longest_observation_gaps`. Hosts with continuous coverage have no gap entry.
+
 English and German are available, including the PDF, dates, priorities, host
 coverage, control results, validity periods and references to private evidence.
 The report supports internal operational review. Formal certification requires
@@ -135,8 +139,7 @@ Use a private report-specific TOML file so changes to the audit email recipient
 do not reroute urgent alerts. Define `[monitoring]` with `smtp_config_file` and
 `email_to = ["security@example.org"]`. Use `telegram_config_file` for a daily
 Telegram summary. Existing SMTP transport requires authenticated TLS. Email attaches
-the frozen PDF and includes a short text summary. Telegram receives a short
-plain-text briefing. `--channel email` or `--channel telegram` selects only that
+the frozen PDF and includes a short text summary. Telegram receives a compact briefing by default. Add `--telegram-pdf` to send and pin the calendar PDF. `--channel email` or `--channel telegram` selects only that
 route. A changed pending recipient blocks delivery. Already accepted channels
 keep their own checkpoints. Delivery records SMTP acceptance by the receiving
 mail server; delivery to an inbox is a separate event.
@@ -159,6 +162,30 @@ Hourly runs retry failures. The configured local hour and period select new
 deliveries. The service does not start scans, upgrade packages or restart
 workloads. Use a separate service identity with read access to its inputs and
 write access only to its state and archive where practical.
+
+### Telegram PDFs and pins
+
+In `/etc/fleetdeck/reports/notifications.toml`, set `[monitoring]` with `telegram_config_file = "/etc/fleetdeck/notifications/telegram.json"`. Protect both files with mode 0600. Use a neutral label for each enrolled host. The PDF includes those labels, dated findings and any configured control evidence references.
+
+Install the calendar service and timer above. Create `daily.env`, `weekly.env` and `monthly.env` in `/etc/fleetdeck/reports/`, each containing the following two lines. The service instance selects the edition. The default issue times are daily at 18:00, Monday at 08:00, and the first of the month at 08:00 in the selected timezone.
+
+```ini
+REPORT_CONFIG=/etc/fleetdeck/reports/notifications.toml
+REPORT_OPTIONS="--language de --timezone Europe/Vienna --channel telegram --telegram-pdf --input node-a=/var/lib/fleetdeck-security/state.json"
+```
+
+For private chat queries, append `--telegram-view-dir /var/lib/fleetdeck-telegram-view` to `REPORT_OPTIONS` after provisioning the directory. Preserve existing email delivery with `--channel all` if email is enrolled for that edition. The weekly email can still archive its own PDF. [Reader setup](NOTIFICATIONS.md#read-only-commands-in-a-private-chat)
+
+Preview an edition locally, then enable the three instances on the reporting host.
+
+```sh
+umask 077
+fleetdeck security report --edition monthly --language de --timezone Europe/Vienna --input node-a=/var/lib/fleetdeck-security/state.json --format pdf > monthly-preview.pdf
+sudo systemctl daemon-reload
+sudo systemctl enable --now fleetdeck-briefing@daily.timer fleetdeck-briefing@weekly.timer fleetdeck-briefing@monthly.timer
+```
+
+Telegram receives a PDF even on quiet days. Its caption gives the period, current scan coverage and priorities. FleetDeck records the returned document message ID before requesting a silent pin. A pin failure retries that message ID on the next timer run. A crash between remote upload and the local receipt can duplicate a document. Older pins remain in the chat. To check the first real document and reader responses, follow the [live delivery checks](NOTIFICATIONS.md#accept-the-first-live-delivery). The filename uses the nominal issue date and the first page gives the exact assessment window. Allow the bot to pin in the destination. Groups require the pin-messages administrator right and channels require the relevant posting and editing rights. [Telegram pin permissions](https://core.telegram.org/bots/api#pinchatmessage)
 
 `--archive-dir` creates the exact PDF queued for email with its period and full
 SHA-256 in the filename. A conflicting file blocks the send; retries never
@@ -197,7 +224,7 @@ its existing mutually authenticated transport, including the pinned server
 identity. Pipe the authenticated JSON to
 `fleetdeck security capture-observer --node-id node-b --output /private/observations/node-b.json`.
 The CLI checks the source identity, clock, limits and schema. It retains up to
-56 dated count observations and discards project names, paths and other snapshot
+1,024 dated count observations and discards project names, paths and other snapshot
 details. Use `--observer-input node-b=/private/observations/node-b.json` in the
 report. Keep one history per node, refresh it hourly, and check collectors
 independently. A missing or older-than-two-hours collection stays unknown; the

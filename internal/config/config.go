@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/fleetdeck/fleetdeck/internal/fleet"
+	"github.com/fleetdeck/fleetdeck/internal/recovery"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 )
 
 type Config struct {
+	Recovery   recovery.Config  `toml:"recovery"`
 	Fleet      fleet.Config     `toml:"fleet"`
 	Server     ServerConfig     `toml:"server"`
 	Traefik    TraefikConfig    `toml:"traefik"`
@@ -30,9 +32,10 @@ type Config struct {
 }
 
 type AuditConfig struct {
-	Journal bool   `toml:"journal"`
-	Enabled bool   `toml:"enabled"`
-	LogPath string `toml:"log_path"`
+	RequireAcknowledgement bool   `toml:"require_acknowledgement"`
+	Journal                bool   `toml:"journal"`
+	Enabled                bool   `toml:"enabled"`
+	LogPath                string `toml:"log_path"`
 }
 
 type ServerConfig struct {
@@ -52,13 +55,19 @@ type ServerConfig struct {
 }
 
 // OIDCConfig contains deployment settings, never a private signing key.
+type ProjectGrant struct {
+	Project string `toml:"project"`
+	Group   string `toml:"group"`
+	Role    string `toml:"role"`
+}
 type OIDCConfig struct {
-	Enabled          bool   `toml:"enabled"`
-	Issuer           string `toml:"issuer"`
-	ClientID         string `toml:"client_id"`
-	ClientSecretFile string `toml:"client_secret_file"`
-	PublicURL        string `toml:"public_url"`
-	AdminGroup       string `toml:"admin_group"`
+	ProjectGrants    []ProjectGrant `toml:"project_grants"`
+	Enabled          bool           `toml:"enabled"`
+	Issuer           string         `toml:"issuer"`
+	ClientID         string         `toml:"client_id"`
+	ClientSecretFile string         `toml:"client_secret_file"`
+	PublicURL        string         `toml:"public_url"`
+	AdminGroup       string         `toml:"admin_group"`
 	// Empty means webauthn. hardware additionally requires Authelia's hwk claim.
 	AuthenticationMethod string `toml:"authentication_method"`
 }
@@ -79,13 +88,14 @@ type DefaultsConfig struct {
 }
 
 type BackupConfig struct {
-	BasePath         string             `toml:"base_path"`
-	MaxManualBackups int                `toml:"max_manual_backups"`
-	MaxSnapshots     int                `toml:"max_snapshots"`
-	MaxAgeDays       int                `toml:"max_age_days"`
-	MaxTotalSizeGB   int                `toml:"max_total_size_gb"`
-	AutoSnapshot     bool               `toml:"auto_snapshot"`
-	Remote           BackupRemoteConfig `toml:"remote"`
+	RestoreApproval  *RestoreApprovalPolicy `toml:"restore_approval"`
+	BasePath         string                 `toml:"base_path"`
+	MaxManualBackups int                    `toml:"max_manual_backups"`
+	MaxSnapshots     int                    `toml:"max_snapshots"`
+	MaxAgeDays       int                    `toml:"max_age_days"`
+	MaxTotalSizeGB   int                    `toml:"max_total_size_gb"`
+	AutoSnapshot     bool                   `toml:"auto_snapshot"`
+	Remote           BackupRemoteConfig     `toml:"remote"`
 }
 
 // BackupRemoteConfig describes an off-server destination where completed
@@ -151,6 +161,7 @@ type ReleaseConfig struct {
 }
 
 type ReleaseTargetConfig struct {
+	Rehearsal *RehearsalPolicy `toml:"rehearsal"`
 	// CI receive requires an exact component-to-registry repository allowlist.
 	ImageRepositories   map[string]string `toml:"image_repositories"`
 	Project             string            `toml:"project"`
@@ -158,6 +169,7 @@ type ReleaseTargetConfig struct {
 	Profile             string            `toml:"profile"`
 	ComposeFile         string            `toml:"compose_file"`
 	MigrationService    string            `toml:"migration_service"`
+	MigrationEntrypoint string            `toml:"migration_entrypoint"`
 	MigrationArgs       []string          `toml:"migration_args"`
 	HealthProfile       string            `toml:"health_profile"`
 	HealthURLs          []string          `toml:"health_urls"`
@@ -318,6 +330,12 @@ const minEncryptionKeyChars = 16
 // security-critical or produce exotic failure modes — we'd rather users
 // start with sensible defaults than drown in validation errors.
 func (c *Config) Validate() error {
+	if err := c.Recovery.Validate(); err != nil {
+		return err
+	}
+	if c != nil && c.Audit.RequireAcknowledgement && !c.Audit.Enabled {
+		return fmt.Errorf("audit acknowledgement requires audit logging")
+	}
 	if c == nil {
 		return fmt.Errorf("nil config")
 	}
@@ -365,6 +383,11 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("backup retention fields must be >= 0")
 	}
 
+	if c.Backup.RestoreApproval != nil {
+		if _, err := c.Backup.RestoreApproval.Enrolled(); err != nil {
+			return err
+		}
+	}
 	if err := validateReleaseConfig(c.Release); err != nil {
 		return err
 	}
@@ -376,6 +399,11 @@ var releaseIdentifierPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,
 
 func validateReleaseConfig(release ReleaseConfig) error {
 	if !release.Enabled {
+		for _, t := range release.Targets {
+			if t.Rehearsal != nil {
+				return fmt.Errorf("rehearsal requires release.enabled")
+			}
+		}
 		return nil
 	}
 	if len(release.Targets) == 0 {
@@ -389,6 +417,19 @@ func validateReleaseConfig(release ReleaseConfig) error {
 		}
 	}
 	for id, target := range release.Targets {
+		if target.Rehearsal != nil {
+			if target.Environment != "production" {
+				return fmt.Errorf("rehearsals must be enrolled on production targets")
+			}
+			if err := target.Rehearsal.Validate(); err != nil {
+				return err
+			}
+			for otherID, other := range release.Targets {
+				if otherID != id && other.Project == target.Project {
+					return fmt.Errorf("rehearsed project must have one release target")
+				}
+			}
+		}
 		if !releaseIdentifierPattern.MatchString(id) {
 			return fmt.Errorf("release target id %q is invalid", id)
 		}
@@ -423,11 +464,17 @@ func validateReleaseConfig(release ReleaseConfig) error {
 		if _, err := target.HealthReadinessPolicy(); err != nil {
 			return fmt.Errorf("release.targets.%s.%w", id, err)
 		}
+		if target.MigrationEntrypoint != "" && (target.MigrationService == "" || !ValidMigrationEntrypoint(target.MigrationEntrypoint)) {
+			return fmt.Errorf("release.targets.%s.migration_entrypoint requires an absolute container binary and a migration service", id)
+		}
 		if (target.MigrationService == "") != (len(target.MigrationArgs) == 0) {
 			return fmt.Errorf("release.targets.%s migration service and args must be configured together", id)
 		}
 		if target.MigrationService != "" && !releaseIdentifierPattern.MatchString(target.MigrationService) {
 			return fmt.Errorf("release.targets.%s.migration_service is invalid", id)
+		}
+		if target.Rehearsal != nil && len(target.MigrationArgs) > 128 {
+			return fmt.Errorf("rehearsal migration argument limit exceeded")
 		}
 		for _, arg := range target.MigrationArgs {
 			if arg == "" || strings.ContainsRune(arg, '\x00') || len(arg) > 512 {

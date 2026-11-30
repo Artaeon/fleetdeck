@@ -10,6 +10,7 @@ on:
       - 'cmd/fleet.go'
       - 'cmd/dashboard.go'
       - 'tests/integration/fleet-overview.mjs'
+      - 'tests/integration/dashboard-project.mjs'
       - '.github/workflows/fleet-overview.yml'
   push:
     branches: [main]
@@ -18,6 +19,7 @@ on:
       - 'internal/fleetexport/**'
       - 'internal/server/**'
       - 'tests/integration/fleet-overview.mjs'
+      - 'tests/integration/dashboard-project.mjs'
       - '.github/workflows/fleet-overview.yml'
   workflow_dispatch:
 
@@ -41,4 +43,4 @@ jobs:
       - name: Verify permissions, transport, exports and UI with synthetic nodes
         run: |
           export FLEETDECK_PLAYWRIGHT_MODULE="$RUNNER_TEMP/fleet-browser/node_modules/playwright/index.mjs"
-          go test -race ./internal/fleet ./internal/fleetexport ./internal/db ./internal/server -run 'TestFleet|TestSnapshot|TestPermissions|TestExport|TestReadOnlyRegistry' -count=1
+          go test -race ./internal/fleet ./internal/fleetexport ./internal/db ./internal/server -run 'TestDashboardProjectBrowser|TestFleet|TestSnapshot|TestPermissions|TestExport|TestReadOnlyRegistry' -count=1

@@ -2,6 +2,7 @@ package health
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os/exec"
@@ -11,9 +12,10 @@ import (
 
 // ServiceHealth describes the health state of a single container/service.
 type ServiceHealth struct {
-	Name   string `json:"name"`
-	Status string `json:"status"` // human-readable status line (e.g. "Up 2 minutes")
-	Health string `json:"health"` // "healthy", "unhealthy", "restarting", "unknown"
+	ReadinessProbe bool   `json:"readiness_probe"`
+	Name           string `json:"name"`
+	Status         string `json:"status"` // human-readable status line (e.g. "Up 2 minutes")
+	Health         string `json:"health"` // "healthy", "unhealthy", "restarting", "unknown"
 }
 
 // HealthReport is the aggregate health state of a project's containers.
@@ -36,7 +38,11 @@ type composePSEntry struct {
 // CheckProject inspects the running containers for the compose project at
 // projectPath and returns a health report.
 func CheckProject(projectPath string) (*HealthReport, error) {
-	cmd := exec.Command("docker", "compose", "ps", "--all", "--format", "json")
+	return CheckProjectContext(context.Background(), projectPath)
+}
+
+func CheckProjectContext(ctx context.Context, projectPath string) (*HealthReport, error) {
+	cmd := exec.CommandContext(ctx, "docker", "compose", "ps", "--all", "--format", "json")
 	cmd.Dir = projectPath
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
@@ -89,9 +95,10 @@ func ParseHealthReport(rawJSON string) (*HealthReport, error) {
 	for _, e := range entries {
 		health := classifyHealth(e)
 		svc := ServiceHealth{
-			Name:   e.Name,
-			Status: e.Status,
-			Health: health,
+			ReadinessProbe: e.Health != "" || health == "completed",
+			Name:           e.Name,
+			Status:         e.Status,
+			Health:         health,
 		}
 		report.Services = append(report.Services, svc)
 

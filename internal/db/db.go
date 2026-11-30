@@ -59,13 +59,14 @@ type Project struct {
 }
 
 type BackupRecord struct {
-	ID        string
-	ProjectID string
-	Type      string // "manual", "snapshot", "scheduled"
-	Trigger   string // "user", "pre-stop", "pre-restart", "pre-destroy"
-	Path      string
-	SizeBytes int64
-	CreatedAt time.Time
+	ManifestSHA256 string
+	ID             string
+	ProjectID      string
+	Type           string // "manual", "snapshot", "scheduled"
+	Trigger        string // "user", "pre-stop", "pre-restart", "pre-destroy"
+	Path           string
+	SizeBytes      int64
+	CreatedAt      time.Time
 }
 
 type Deployment struct {
@@ -340,6 +341,21 @@ func (db *DB) migrate() error {
 			started_at DATETIME DEFAULT CURRENT_TIMESTAMP,
 			finished_at DATETIME
 		)`,
+		`CREATE TABLE IF NOT EXISTS restore_requests (
+  id TEXT PRIMARY KEY, document BLOB NOT NULL, binding TEXT NOT NULL, expires INTEGER NOT NULL, consumed INTEGER
+ )`,
+		`CREATE INDEX IF NOT EXISTS idx_restore_requests_expires ON restore_requests(expires)`,
+		`CREATE TABLE IF NOT EXISTS restore_signers (
+  request_id TEXT NOT NULL REFERENCES restore_requests(id) ON DELETE CASCADE,
+  fingerprint TEXT NOT NULL, principal TEXT NOT NULL,
+  PRIMARY KEY(request_id,fingerprint), UNIQUE(request_id,principal)
+ )`,
+		`CREATE TABLE IF NOT EXISTS incident_actions (
+   project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+   incident TEXT NOT NULL, kind TEXT NOT NULL, actor TEXT NOT NULL, at DATETIME NOT NULL,
+   PRIMARY KEY(project_id, incident, kind, actor)
+  )`,
+		`CREATE TABLE IF NOT EXISTS project_runtime_evidence (project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE, evidence TEXT NOT NULL)`,
 		`CREATE TABLE IF NOT EXISTS release_jobs (
 			idempotency_key TEXT PRIMARY KEY,
 			job_id TEXT UNIQUE NOT NULL,
@@ -372,6 +388,9 @@ func (db *DB) migrate() error {
 
 	// Column additions for existing databases (safe to re-run)
 	alterStatements := []string{
+		`ALTER TABLE restore_signers ADD COLUMN signature TEXT`,
+		`ALTER TABLE restore_signers ADD COLUMN signed_at INTEGER`,
+		`ALTER TABLE backups ADD COLUMN manifest_sha256 TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE projects ADD COLUMN source TEXT DEFAULT 'created'`,
 		`ALTER TABLE projects ADD COLUMN server_id TEXT DEFAULT ''`,
 		`ALTER TABLE projects ADD COLUMN branch_mappings TEXT DEFAULT ''`,

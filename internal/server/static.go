@@ -861,12 +861,13 @@ code {
 .justify-between { justify-content: space-between; }
 
 /* Responsive */
+.mobile-nav-toggle { display: none; }
 @media (max-width: 1024px) {
-    .sidebar {
-        transform: translateX(-100%);
-        transition: transform 0.3s ease;
-    }
-    .sidebar.open { transform: translateX(0); }
+    .app { flex-direction: column; }
+    .mobile-nav-toggle { display: inline-flex; align-self: flex-start; margin: 12px 20px 0; }
+    .sidebar { display: none; position: static; width: 100%; max-height: 60vh; }
+    .sidebar.open { display: flex; }
+    .sidebar-header { display: none; }
     .content { margin-left: 0; }
     .content-body { padding: 20px; }
     .content-header { padding: 20px 20px 0; }
@@ -887,6 +888,8 @@ const appJS = `
     // -----------------------------------------------------------------------
     // State
     // -----------------------------------------------------------------------
+    var projectScoped = false;
+    var projectPermissions = {};
     var state = {
         projects: [],
         status: null,
@@ -896,8 +899,8 @@ const appJS = `
     // -----------------------------------------------------------------------
     // API helper
     // -----------------------------------------------------------------------
-    function api(method, path, body) {
-        var opts = { method: method, credentials: 'same-origin', headers: {} };
+    function api(method, path, body, headers) {
+        var opts = { method: method, credentials: 'same-origin', headers: headers || {} };
         if (body) {
             opts.headers['Content-Type'] = 'application/json';
             opts.body = JSON.stringify(body);
@@ -933,24 +936,28 @@ const appJS = `
     // -----------------------------------------------------------------------
     // Slide Panel
     // -----------------------------------------------------------------------
+    var panelFrame = 0;
     function openPanel(title, contentHTML) {
+        cancelAnimationFrame(panelFrame);
         var panel = document.getElementById('slide-panel');
         panel.classList.remove('hidden');
         panel.innerHTML =
             '<div class="panel-header">' +
                 '<h2>' + escapeHTML(title) + '</h2>' +
-                '<button class="panel-close" onclick="window.__closePanel()">&times;</button>' +
+                '<button class="panel-close" data-action="closePanel">&times;</button>' +
             '</div>' +
             '<div class="panel-body">' + contentHTML + '</div>';
-        requestAnimationFrame(function() {
+        panelFrame = requestAnimationFrame(function() {
             panel.classList.add('open');
         });
     }
 
     function closePanel() {
+        cancelAnimationFrame(panelFrame);
+        incidentRequest++;
         var panel = document.getElementById('slide-panel');
         panel.classList.remove('open');
-        setTimeout(function() { panel.classList.add('hidden'); }, 300);
+        setTimeout(function() { if (!panel.classList.contains('open')) panel.classList.add('hidden'); }, 300);
     }
     window.__closePanel = closePanel;
 
@@ -1064,7 +1071,7 @@ const appJS = `
     var routes = [
         { pattern: /^\/$/, fn: renderDashboard },
         { pattern: /^\/projects$/, fn: renderProjects },
-        { pattern: /^\/project\/([a-z0-9][a-z0-9-]*[a-z0-9])$/, fn: renderProjectDetail },
+        { pattern: /^\/project\/([a-z0-9](?:[a-z0-9-]*[a-z0-9])?)$/, fn: renderProjectDetail },
         { pattern: /^\/servers$/, fn: renderServers },
         { pattern: /^\/monitoring$/, fn: renderMonitoring },
         { pattern: /^\/deploy$/, fn: renderDeploy },
@@ -1076,6 +1083,36 @@ const appJS = `
         { pattern: /^\/audit$/, fn: renderAudit },
         { pattern: /^\/settings$/, fn: renderSettings }
     ];
+
+    document.addEventListener('click', function(event) {
+        var el = event.target.closest('[data-action]');
+        if (!el) return;
+        switch (el.dataset.action) {
+            case 'incidentContext': openIncident(el.dataset.incident); break;
+            case 'recordIncident': openIncident(el.dataset.incident, el.dataset.milestone); break;
+            case 'openProject': location.hash = '#/project/' + el.dataset.name; break;
+            case 'closeModal': window.__closeModal(); break;
+            case 'closePanel': window.__closePanel(); break;
+            case 'confirmDelete': window.__confirmDelete(el.dataset.name); break;
+            case 'confirmDeleteVolume': window.__confirmDeleteVolume(el.dataset.name); break;
+            case 'confirmRestore': window.__confirmRestore(el.dataset.name, el.dataset.backup); break;
+            case 'createBackup': window.__createBackup(el.dataset.name); break;
+            case 'deleteProject': window.__deleteProject(el.dataset.name); break;
+            case 'deleteVolume': window.__deleteVolume(el.dataset.name); break;
+            case 'deployProject': window.__deployProject(el.dataset.name); break;
+            case 'loadLogs': window.__loadLogs(el.dataset.name); break;
+            case 'openCreateProject': window.__openCreateProject(el.dataset.name); break;
+            case 'projectAction': window.__projectAction(el.dataset.name, el.dataset.operation); break;
+            case 'restoreBackup': window.__restoreBackup(el.dataset.name, el.dataset.backup, el.dataset.approval === 'true'); break;
+            case 'runDiscovery': window.__runDiscovery(); break;
+            case 'switchTab': window.__switchTab(el, el.dataset.tab); break;
+        }
+    });
+    ['input','change'].forEach(function(type) {
+        document.addEventListener(type, function(event) {
+            if (event.target.dataset.filter === type) window.__filterProjects();
+        });
+    });
 
     function navigate() {
         if (state.refreshTimer) {
@@ -1171,7 +1208,7 @@ const appJS = `
         html += statCard('Stopped', stopped, '');
         html += statCard('Errors', errors, errors > 0 ? 'text-red' : '');
         html += statCard('CPU Cores', s.cpus || '-', '');
-        html += statCard('Memory', s.memory_total ? formatBytes(s.memory_total) : '-', '');
+        html += statCard('Memory', s.mem_total || '-', '');
         html += '</div>';
 
         // Recent projects
@@ -1187,7 +1224,7 @@ const appJS = `
             var shown = projects.slice(0, 10);
             for (var j = 0; j < shown.length; j++) {
                 var p = shown[j];
-                html += '<tr onclick="location.hash=\'#/project/' + escapeHTML(p.name) + '\'" style="cursor:pointer">';
+                html += '<tr data-action="openProject" data-name="' + escapeHTML(p.name) + '" style="cursor:pointer">';
                 html += '<td><span class="table-link">' + escapeHTML(p.name) + '</span></td>';
                 html += '<td>' + statusDot(p.status) + escapeHTML(p.status) + '</td>';
                 html += '<td class="text-secondary">' + escapeHTML(p.domain) + '</td>';
@@ -1202,6 +1239,67 @@ const appJS = `
         setBody(html);
     }
 
+    var incidentRequest = 0;
+    function openIncident(id, milestone) {
+        var request = ++incidentRequest;
+        var path = '/api/monitor/incidents/' + encodeURIComponent(id);
+        api(milestone ? 'POST' : 'GET', milestone ? path + '/record/' + encodeURIComponent(milestone) : path).then(function(data) {
+            if (request !== incidentRequest || location.hash !== '#/monitoring') return;
+            function entry(label, row) {
+                return '<p>' + label + '<br>' + (row ? '<code>' + escapeHTML(row.id) + '</code> &middot; ' + escapeHTML(new Date(row.at).toLocaleString()) : 'No retained record') + '</p>';
+            }
+            var html = '<h3>At incident opening</h3>' + entry('Last deployment started', data.last_deployment_started) + entry('Last backup by source timestamp', data.last_backup_recorded);
+            html += '<h3>Operator milestones</h3>';
+            var labels = {acknowledged:'Acknowledged',rollback_performed:'Rollback performed',restore_performed:'Restore performed',traffic_switched:'Traffic switched'};
+            (data.operator_actions || []).forEach(function(a) {
+                html += '<p>' + escapeHTML(labels[a.kind]) + ' &middot; ' + escapeHTML(a.actor) + '<br>' + escapeHTML(new Date(a.at).toLocaleString()) + '</p>';
+            });
+            if (!data.operator_actions || !data.operator_actions.length) html += '<p>No milestones recorded.</p>';
+            html += '<p class="text-secondary">Record an acknowledgement or an action you have already completed.</p>';
+            Object.keys(labels).forEach(function(kind) {
+                var label = kind === 'acknowledged' ? 'Acknowledge incident' : 'Record ' + labels[kind].toLowerCase();
+                html += '<button type="button" class="btn btn-secondary btn-sm" data-action="recordIncident" data-incident="' + escapeHTML(id) +
+                    '" data-milestone="' + kind + '">' + label + '</button> ';
+            });
+            openPanel(id, html);
+        }).catch(function() { if (request === incidentRequest && location.hash === '#/monitoring') toast('Incident context or requested milestone unavailable.', 'error'); });
+    }
+
+    function incidentLink(p) {
+        return (p.project && p.opened_at ?
+                '<button type="button" class="btn btn-ghost btn-sm" data-action="incidentContext" data-incident="' + escapeHTML(p.incident) + '">' + escapeHTML(p.incident) + '</button>' :
+                '<code>' + escapeHTML(p.incident) + '</code>');
+    }
+
+    function incidentTimeline(report) {
+        var title = '<h2 class="mt-24">Incident history</h2>';
+        if (!report || report.coverage === 'unavailable') return title + '<p class="text-secondary">Incident history is unavailable for this snapshot.</p>';
+        var events = report.events || [];
+        var html = title + '<p class="text-secondary">Seven days ending ' + escapeHTML(new Date(report.snapshot_at).toLocaleString()) +
+            ' &middot; ' + escapeHTML(String(report.opened)) + ' opened &middot; ' + escapeHTML(String(report.recovered)) + ' probe recoveries</p>';
+        if (report.coverage === 'partial') html += '<p class="text-yellow">Only part of this period has recorded history.</p>';
+        (report.observed_gaps || []).forEach(function(g) {
+            html += '<p class="text-yellow">' + escapeHTML(g.target) + ' &middot; Observation gap from ' +
+                escapeHTML(new Date(g.from).toLocaleString()) + ' to ' + escapeHTML(new Date(g.until_exclusive).toLocaleString()) + '</p>';
+        });
+        var open = report.open_at_snapshot || [];
+        if (open.length) {
+            html += '<h3>Open at snapshot</h3><ul>';
+            open.forEach(function(p) { html += '<li>' + escapeHTML(p.target) + ' &middot; ' + incidentLink(p) + '</li>'; });
+            html += '</ul>';
+        }
+        if (!events.length) return html + '<p>No transitions recorded in this period.</p>';
+        html += '<div class="table-wrap" style="overflow-x:auto"><table><thead><tr><th>Observed</th><th>Target / incident</th><th>Transition</th><th>Evidence</th><th>Owner</th></tr></thead><tbody>';
+        events.slice().reverse().forEach(function(e) {
+            var labels = {opened:'Opened',changed:'Diagnosis changed',recovered:'Probe recovered'};
+            var detail = e.evidence === 'json_readiness' ? 'JSON readiness' : 'HTTP status';
+            html += '<tr><td>' + escapeHTML(new Date(e.at).toLocaleString()) + '</td><td>' + escapeHTML(e.target) + '<br>' + incidentLink(e) + '</td><td>' +
+                escapeHTML(labels[e.kind] || e.kind) + ' &middot; ' + escapeHTML(e.status) + '</td><td>' + escapeHTML(detail) +
+                ' &middot; ' + escapeHTML(e.http_status ? String(e.http_status) : 'No response') + '</td><td>' + escapeHTML(e.owner || 'Unassigned') + '</td></tr>';
+        });
+        return html + '</tbody></table></div>';
+    }
+
     function renderMonitoring() {
         setHeader('Monitoring');
         showLoading();
@@ -1214,7 +1312,7 @@ const appJS = `
                 }
                 var targets = data.targets || [];
                 if (!targets.length) {
-                    setBody('<div class="empty-state"><h3>No checks available</h3><p>Application health is unknown until monitoring targets are configured and checked.</p></div>');
+                    setBody('<div class="empty-state"><h3>No checks available</h3><p>Application health is unknown until monitoring targets are configured and checked.</p></div>' + incidentTimeline(data.incidents));
                     return;
                 }
                 var counts = {healthy: 0, unhealthy: 0, blocked: 0, unknown: 0};
@@ -1238,7 +1336,7 @@ const appJS = `
                     html += '</article>';
                 });
                 html += '</div><p class="text-secondary mt-24">These checks do not establish whole-server uptime. Use an independent observer for complete host outages.</p>';
-                setBody(html);
+                setBody(html + incidentTimeline(data.incidents));
             }).catch(function() {
                 if (location.hash === '#/monitoring') showError('Monitoring data is unavailable. Current health is unknown.');
             });
@@ -1277,14 +1375,14 @@ const appJS = `
         html += '<div class="filter-bar">';
         html += '<div class="search-bar">';
         html += '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>';
-        html += '<input type="text" id="project-search" placeholder="Search projects..." oninput="window.__filterProjects()">';
+        html += '<input type="text" id="project-search" placeholder="Search projects..." data-filter="input">';
         html += '</div>';
-        html += '<select id="project-filter-status" class="form-select" style="width:auto" onchange="window.__filterProjects()">';
+        html += '<select id="project-filter-status" class="form-select" style="width:auto" data-filter="change">';
         html += '<option value="">All Status</option><option value="running">Running</option>';
         html += '<option value="stopped">Stopped</option><option value="error">Error</option>';
         html += '</select>';
         html += '</div>';
-        html += '<button class="btn btn-primary" onclick="window.__openCreateProject()">New Project</button>';
+        if (!projectScoped) html += '<button class="btn btn-primary" data-action="openCreateProject">New Project</button>';
         html += '</div>';
 
         html += '<div id="projects-list">';
@@ -1301,7 +1399,7 @@ const appJS = `
         var html = '<div class="projects-grid">';
         for (var i = 0; i < projects.length; i++) {
             var p = projects[i];
-            html += '<div class="project-card" onclick="location.hash=\'#/project/' + escapeHTML(p.name) + '\'">';
+            html += '<div class="project-card" data-action="openProject" data-name="' + escapeHTML(p.name) + '">';
             html += '<div class="project-card-header">';
             html += '<span class="project-card-name">' + escapeHTML(p.name) + '</span>';
             html += statusBadge(p.status);
@@ -1327,19 +1425,19 @@ const appJS = `
         document.getElementById('projects-list').innerHTML = renderProjectsTable(filtered);
     };
 
-    window.__openCreateProject = function() {
+    window.__openCreateProject = function(selected) {
         var html = '<form id="create-project-form">';
         html += '<div class="form-group"><label class="form-label">Name</label>';
         html += '<input class="form-input" name="name" placeholder="my-app" required></div>';
         html += '<div class="form-group"><label class="form-label">Domain</label>';
-        html += '<input class="form-input" name="domain" placeholder="myapp.example.com"></div>';
+        html += '<input class="form-input" name="domain" placeholder="myapp.example.com" required></div>';
         html += '<div class="form-group"><label class="form-label">Template</label>';
         html += '<select class="form-select" name="template" id="create-template-select">';
         html += '<option value="">Loading...</option></select></div>';
         html += '<div class="form-group"><label class="form-label">GitHub Repo (optional)</label>';
         html += '<input class="form-input" name="github_repo" placeholder="user/repo"></div>';
         html += '<div class="panel-footer" style="padding:0;border:none;margin-top:16px">';
-        html += '<button type="button" class="btn btn-secondary" onclick="window.__closePanel()">Cancel</button>';
+        html += '<button type="button" class="btn btn-secondary" data-action="closePanel">Cancel</button>';
         html += '<button type="submit" class="btn btn-primary">Create Project</button>';
         html += '</div></form>';
 
@@ -1355,6 +1453,7 @@ const appJS = `
                     var opt = document.createElement('option');
                     opt.value = templates[i].name || templates[i];
                     opt.textContent = templates[i].name || templates[i];
+                    if (opt.value === (selected || 'custom')) opt.selected = true;
                     sel.appendChild(opt);
                 }
             }
@@ -1398,41 +1497,46 @@ const appJS = `
         });
 
         state.refreshTimer = setInterval(function() {
+            if (location.hash !== '#/project/' + name || document.querySelector('#modal-backdrop:not(.hidden), .slide-panel.open')) return;
+            var active = document.querySelector('.tab-content.active');
+            if (!active) return;
+            if (active.id === 'tab-health') { window.__loadHealth(name); return; }
+            if (active.id === 'tab-envs') { window.__loadEnvs(name); return; }
+            if (active.id !== 'tab-overview' || document.getElementById('content-body').contains(document.activeElement)) return;
             api('GET', '/api/projects/' + name).then(function(project) {
-                // Only update if still on same page
-                if (location.hash === '#/project/' + name) {
-                    renderProjectDetailContent(project);
-                }
+                if (location.hash === '#/project/' + name && document.querySelector('#tab-overview.active')) renderProjectDetailContent(project);
             }).catch(function() {});
         }, 10000);
     }
 
     function renderProjectDetailContent(project) {
         var name = project.name;
+        projectPermissions = project.permissions || {};
         var html = '';
 
         // Action buttons
         html += '<div class="header-actions mb-24">';
         html += statusBadge(project.status);
+        if (projectPermissions.staging) html += '<label class="btn btn-secondary btn-sm">Apply staging manifest<input aria-label="Staging release manifest" type="file" accept="application/json,.json" data-staging="' + escapeHTML(name) + '"></label>';
         html += '<div class="btn-group" style="margin-left:auto">';
-        if (project.status === 'running') {
-            html += '<button class="btn btn-secondary btn-sm" onclick="window.__projectAction(\'' + escapeHTML(name) + '\',\'restart\')">Restart</button>';
-            html += '<button class="btn btn-secondary btn-sm" onclick="window.__projectAction(\'' + escapeHTML(name) + '\',\'stop\')">Stop</button>';
-        } else {
-            html += '<button class="btn btn-primary btn-sm" onclick="window.__projectAction(\'' + escapeHTML(name) + '\',\'start\')">Start</button>';
+        if (projectPermissions.operate && project.status === 'running') {
+            html += '<button class="btn btn-secondary btn-sm" data-action="projectAction" data-name="' + escapeHTML(name) + '" data-operation="restart">Restart</button>';
+            html += '<button class="btn btn-secondary btn-sm" data-action="projectAction" data-name="' + escapeHTML(name) + '" data-operation="stop">Stop</button>';
+        } else if (projectPermissions.operate) {
+            html += '<button class="btn btn-primary btn-sm" data-action="projectAction" data-name="' + escapeHTML(name) + '" data-operation="start">Start</button>';
         }
-        html += '<button class="btn btn-secondary btn-sm" onclick="window.__deployProject(\'' + escapeHTML(name) + '\')">Deploy</button>';
-        html += '<button class="btn btn-danger btn-sm" onclick="window.__deleteProject(\'' + escapeHTML(name) + '\')">Delete</button>';
+        if (projectPermissions.operate) html += '<button class="btn btn-secondary btn-sm" data-action="deployProject" data-name="' + escapeHTML(name) + '">Deploy</button>';
+        if (projectPermissions.manage) html += '<button class="btn btn-danger btn-sm" data-action="deleteProject" data-name="' + escapeHTML(name) + '">Delete</button>';
         html += '</div></div>';
 
         // Tabs
         html += '<div class="tabs">';
-        html += '<button class="tab-btn active" onclick="window.__switchTab(this,\'overview\')">Overview</button>';
-        html += '<button class="tab-btn" onclick="window.__switchTab(this,\'logs\')">Logs</button>';
-        html += '<button class="tab-btn" onclick="window.__switchTab(this,\'backups\')">Backups</button>';
-        html += '<button class="tab-btn" onclick="window.__switchTab(this,\'deployments\')">Deployments</button>';
-        html += '<button class="tab-btn" onclick="window.__switchTab(this,\'envs\')">Environments</button>';
-        html += '<button class="tab-btn" onclick="window.__switchTab(this,\'health\')">Health</button>';
+        html += '<button class="tab-btn active" data-action="switchTab" data-tab="overview">Overview</button>';
+        if (projectPermissions.manage) html += '<button class="tab-btn" data-action="switchTab" data-tab="logs">Logs</button>';
+        html += '<button class="tab-btn" data-action="switchTab" data-tab="backups">Backups</button>';
+        html += '<button class="tab-btn" data-action="switchTab" data-tab="deployments">Deployments</button>';
+        html += '<button class="tab-btn" data-action="switchTab" data-tab="envs">Environments</button>';
+        html += '<button class="tab-btn" data-action="switchTab" data-tab="health">Health</button>';
         html += '</div>';
 
         // Tab: Overview
@@ -1442,6 +1546,24 @@ const appJS = `
         html += detailItem('Domain', project.domain || '-');
         html += detailItem('Template', project.template);
         html += detailItem('Status', project.status);
+        html += detailItem('Latest backup', project.last_backup ? new Date(project.last_backup).toLocaleString() : 'No recorded backup');
+        Object.entries(project.release_targets || {}).forEach(function(pair) { html += detailItem(pair[0],pair[1]); });
+        var recovery = project.recovery;
+        if (recovery) {
+            var seconds = function(ms) { return ms == null ? 'unverified' : (ms / 1000).toFixed(2) + ' s'; };
+            html += detailItem('Recovery drill', recovery.status + ' · ' + recovery.objective.owner + ' · ' + recovery.objective.probe);
+            html += detailItem('Recovery time / target', seconds(recovery.write_verified_after_outage_ms) + ' / ' + recovery.objective.rto);
+            html += detailItem('Recovery point age / target', seconds(recovery.recovery_point_age_ms) + ' / ' + recovery.objective.rpo);
+            html += detailItem('Last drill / validity', (recovery.checked_ms ? new Date(recovery.checked_ms).toLocaleString() : 'No verified measurement') + ' / ' + recovery.objective.max_age);
+            if (recovery.checked_ms) {
+                html += detailItem('Missing records / uploads at checkpoint', recovery.missing_records_before_point + ' / ' + recovery.missing_uploads_before_point);
+                html += detailItem('Changed at checkpoint / later writes missing', recovery.changed_before_point + ' / ' + recovery.acknowledged_missing_after_point);
+            }
+            if (recovery.reasons) html += detailItem('Recovery findings', recovery.reasons.join(', '));
+        }
+        var evidence=project.last_verified_runtime;
+        html += detailItem('Last verified runtime',evidence ? evidence.outcome + ' · ' + new Date(evidence.checked_at).toLocaleString() : 'No verified runtime recorded');
+        if (evidence) Object.entries(evidence.images || {}).forEach(function(pair) { html += detailItem(pair[0],pair[1]); });
         html += detailItem('Source', project.source || '-');
         html += detailItem('GitHub', project.github_repo || '-');
         html += detailItem('Created', project.created_at ? new Date(project.created_at).toLocaleString() : '-');
@@ -1455,7 +1577,7 @@ const appJS = `
         html += '<select id="log-lines" class="form-select" style="width:auto">';
         html += '<option value="50">50 lines</option><option value="100" selected>100 lines</option>';
         html += '<option value="500">500 lines</option></select>';
-        html += '<button class="btn btn-secondary btn-sm" onclick="window.__loadLogs(\'' + escapeHTML(name) + '\')">Refresh</button>';
+        html += '<button class="btn btn-secondary btn-sm" data-action="loadLogs" data-name="' + escapeHTML(name) + '">Refresh</button>';
         html += '</div>';
         html += '<pre class="log-output" id="log-output">Click refresh to load logs...</pre>';
         html += '</div>';
@@ -1463,7 +1585,8 @@ const appJS = `
         // Tab: Backups
         html += '<div class="tab-content" id="tab-backups">';
         html += '<div class="section-header mb-16"><span class="section-title">Backups</span>';
-        html += '<button class="btn btn-primary btn-sm" onclick="window.__createBackup(\'' + escapeHTML(name) + '\')">Create Backup</button></div>';
+        if (projectPermissions.manage) html += '<button class="btn btn-primary btn-sm" data-action="createBackup" data-name="' + escapeHTML(name) + '">Create Backup</button>';
+        html += '</div>';
         html += '<div id="backup-list"><div class="loading-spinner"></div></div>';
         html += '</div>';
 
@@ -1531,8 +1654,8 @@ const appJS = `
             '<h3>Delete Project</h3>' +
             '<p>Are you sure you want to delete <strong>' + escapeHTML(name) + '</strong>? This action cannot be undone.</p>' +
             '<div class="modal-actions">' +
-                '<button class="btn btn-secondary" onclick="window.__closeModal()">Cancel</button>' +
-                '<button class="btn btn-danger" onclick="window.__confirmDelete(\'' + escapeHTML(name) + '\')">Delete</button>' +
+                '<button class="btn btn-secondary" data-action="closeModal">Cancel</button>' +
+                '<button class="btn btn-danger" data-action="confirmDelete" data-name="' + escapeHTML(name) + '">Delete</button>' +
             '</div>'
         );
     };
@@ -1572,9 +1695,9 @@ const appJS = `
                 var b = backups[i];
                 html += '<tr><td class="text-secondary">' + escapeHTML(b.id || '').substring(0, 8) + '</td>';
                 html += '<td>' + escapeHTML(b.type) + '</td>';
-                html += '<td>' + escapeHTML(b.size) + '</td>';
+                html += '<td>' + escapeHTML(b.size_human) + '</td>';
                 html += '<td class="text-secondary">' + timeAgo(b.created_at) + '</td>';
-                html += '<td><button class="btn btn-ghost btn-sm" onclick="window.__restoreBackup(\'' + escapeHTML(name) + '\',\'' + escapeHTML(b.id) + '\')">Restore</button></td>';
+                if (projectPermissions.restore) html += '<td><button class="btn btn-ghost btn-sm" data-action="restoreBackup" data-approval="' + (b.approval_required === true) + '" data-name="' + escapeHTML(name) + '" data-backup="' + escapeHTML(b.id) + '">Restore</button></td>';
                 html += '</tr>';
             }
             html += '</tbody></table>';
@@ -1593,19 +1716,22 @@ const appJS = `
         });
     };
 
-    window.__restoreBackup = function(name, backupId) {
+    window.__restoreBackup = function(name, backupId, needsApproval) {
         openModal(
             '<h3>Restore Backup</h3>' +
-            '<p>Are you sure you want to restore this backup? Current data will be overwritten.</p>' +
+            '<p>Restore backup <code>' + escapeHTML(backupId) + '</code> to <strong>' + escapeHTML(name) + '</strong>? Current project data will be overwritten.</p>' +
+            (needsApproval ? '<label>Approved restore request ID<input id="restore-approval" autocomplete="off" required></label>' : '') +
             '<div class="modal-actions">' +
-                '<button class="btn btn-secondary" onclick="window.__closeModal()">Cancel</button>' +
-                '<button class="btn btn-primary" onclick="window.__confirmRestore(\'' + escapeHTML(name) + '\',\'' + escapeHTML(backupId) + '\')">Restore</button>' +
+                '<button class="btn btn-secondary" data-action="closeModal">Cancel</button>' +
+                '<button class="btn btn-primary" data-action="confirmRestore" data-name="' + escapeHTML(name) + '" data-backup="' + escapeHTML(backupId) + '">Restore</button>' +
             '</div>'
         );
     };
 
     window.__confirmRestore = function(name, backupId) {
-        api('POST', '/api/projects/' + name + '/backup/' + backupId + '/restore').then(function() {
+        var approval = document.getElementById('restore-approval');
+        if (approval && !approval.reportValidity()) return;
+        api('POST', '/api/projects/' + name + '/backup/' + backupId + '/restore', null, approval ? {'X-FleetDeck-Restore-Approval': approval.value.trim()} : {}).then(function() {
             closeModal();
             toast('Backup restored', 'success');
         }).catch(function(err) {
@@ -1640,42 +1766,28 @@ const appJS = `
 
     window.__loadEnvs = function(name) {
         var el = document.getElementById('envs-content');
-        api('GET', '/api/projects/' + name + '/env').then(function(data) {
-            var env = data || {};
-            var keys = Object.keys(env);
-            if (keys.length === 0) {
-                el.innerHTML = '<div class="empty-state"><p>No environment variables set.</p></div>';
-                return;
-            }
-            var html = '<div class="card">';
-            for (var i = 0; i < keys.length; i++) {
-                html += '<div class="kv-row"><span class="kv-key">' + escapeHTML(keys[i]) + '</span>';
-                html += '<span class="kv-value"><code>' + escapeHTML(String(env[keys[i]])) + '</code></span></div>';
-            }
-            html += '</div>';
-            el.innerHTML = html;
-        }).catch(function(err) {
-            el.innerHTML = '<div class="empty-state"><p>Environment variables not available.</p></div>';
-        });
+        api('GET', '/api/projects/' + name + '/environments').then(function(envs) {
+            if (!envs.length) { el.textContent = 'No deployment environments configured.'; return; }
+            el.innerHTML = envs.map(function(e) {
+                return '<div class="card"><div class="detail-grid">' + detailItem('Environment', e.name) +
+                    detailItem('Domain', e.domain) + detailItem('Branch', e.branch) + detailItem('Status', e.status) + '</div></div>';
+            }).join('');
+        }).catch(function(err) { el.textContent = 'Cannot load deployment environments: ' + err.message; });
     };
 
     window.__loadHealth = function(name) {
         var el = document.getElementById('health-content');
         api('GET', '/api/projects/' + name + '/health').then(function(data) {
-            var html = '<div class="card"><div class="detail-grid">';
-            html += detailItem('Status', data.status || 'unknown');
-            html += detailItem('Uptime', data.uptime || '-');
-            html += detailItem('Last Check', data.last_check ? timeAgo(data.last_check) : '-');
-            html += '</div></div>';
-            el.innerHTML = html;
-        }).catch(function(err) {
-            el.innerHTML = '<div class="empty-state"><p>Health data not available.</p></div>';
-        });
+            var verified = (data.services || []).every(function(svc) { return svc.readiness_probe; });
+            var html = detailItem('Status', data.healthy ? (verified ? 'healthy' : 'running, readiness unverified') : 'unhealthy');
+            (data.services || []).forEach(function(svc) {
+                html += detailItem(svc.name, svc.health + ' · ' + svc.status);
+            });
+            (data.errors || []).forEach(function(error) { html += detailItem('Observation', error); });
+            el.innerHTML = '<div class="card"><div class="detail-grid">' + html + '</div></div>';
+        }).catch(function(err) { el.textContent = 'Current health unknown: ' + err.message; });
     };
 
-    // -----------------------------------------------------------------------
-    // Servers Page
-    // -----------------------------------------------------------------------
     function renderServers() {
         setHeader('Servers');
         showLoading();
@@ -1885,7 +1997,7 @@ const appJS = `
                 html += '<td>' + escapeHTML(v.project || '-') + '</td>';
                 html += '<td><code>' + escapeHTML(v.mount_path || v.path || '-') + '</code></td>';
                 html += '<td class="text-secondary">' + timeAgo(v.created_at) + '</td>';
-                html += '<td><button class="btn btn-ghost btn-sm" onclick="window.__deleteVolume(\'' + escapeHTML(v.name || '') + '\')">Delete</button></td>';
+                html += '<td><button class="btn btn-ghost btn-sm" data-action="deleteVolume" data-name="' + escapeHTML(v.name || '') + '">Delete</button></td>';
                 html += '</tr>';
             }
             html += '</tbody></table></div>';
@@ -1903,8 +2015,8 @@ const appJS = `
             '<h3>Delete Volume</h3>' +
             '<p>Are you sure you want to delete volume <strong>' + escapeHTML(name) + '</strong>? All data will be lost.</p>' +
             '<div class="modal-actions">' +
-                '<button class="btn btn-secondary" onclick="window.__closeModal()">Cancel</button>' +
-                '<button class="btn btn-danger" onclick="window.__confirmDeleteVolume(\'' + escapeHTML(name) + '\')">Delete</button>' +
+                '<button class="btn btn-secondary" data-action="closeModal">Cancel</button>' +
+                '<button class="btn btn-danger" data-action="confirmDeleteVolume" data-name="' + escapeHTML(name) + '">Delete</button>' +
             '</div>'
         );
     };
@@ -1928,7 +2040,7 @@ const appJS = `
         var html = '<div class="card">';
         html += '<div class="card-header"><span class="card-title">Discover Services</span></div>';
         html += '<p class="text-secondary mb-16">Scan for running services and containers on this server.</p>';
-        html += '<button class="btn btn-primary" id="discover-btn" onclick="window.__runDiscovery()">Run Discovery</button>';
+        html += '<button class="btn btn-primary" id="discover-btn" data-action="runDiscovery">Run Discovery</button>';
         html += '<div id="discovery-results" class="mt-24"></div>';
         html += '</div>';
         setBody(html);
@@ -2005,13 +2117,16 @@ const appJS = `
                 html += '<div class="project-card" style="cursor:default">';
                 html += '<div class="project-card-header">';
                 html += '<span class="project-card-name">' + escapeHTML(name) + '</span>';
-                html += statusBadge(t.language || name);
+                html += statusBadge(t.stage || "framework");
                 html += '</div>';
                 if (desc) {
                     html += '<div class="project-card-meta"><span>' + escapeHTML(desc) + '</span></div>';
                 }
-                if (t.ports) {
-                    html += '<div class="project-card-meta" style="margin-top:8px"><span>Ports: ' + escapeHTML(String(t.ports)) + '</span></div>';
+                if (t.version && t.license) html += '<div class="project-card-meta">' + escapeHTML(t.version) + ' · ' + escapeHTML(t.license) + '</div>';
+                if (t.upstream && t.upstream.startsWith('https://github.com/')) html += '<a href="' + escapeHTML(t.upstream) + '" target="_blank" rel="noopener noreferrer">Upstream project</a>';
+                if (t.stage) { html += '<button type="button" class="btn btn-secondary" data-action="openCreateProject" data-name="' + escapeHTML(name) + '">Create project</button>'; }
+                if (t.port) {
+                    html += '<div class="project-card-meta" style="margin-top:8px"><span>Ports: ' + escapeHTML(String(t.port)) + '</span></div>';
                 }
                 html += '</div>';
             }
@@ -2115,9 +2230,43 @@ const appJS = `
     // -----------------------------------------------------------------------
     // Initialize
     // -----------------------------------------------------------------------
-    window.addEventListener('hashchange', navigate);
+    document.addEventListener('change', async function(event) {
+        var input = event.target;
+        if (!input.dataset.staging || !input.files.length) return;
+        try {
+            if (input.files[0].size > 1048576) throw new Error('Manifest exceeds 1 MiB');
+            var manifest = JSON.parse(await input.files[0].text());
+            await api('POST', '/api/projects/' + input.dataset.staging + '/staging-release', manifest);
+            toast('Staging release applied', 'success');
+        } catch (err) { toast(err.message, 'error'); }
+        input.value = '';
+    });
+    var menuToggle = document.getElementById('mobile-nav-toggle');
+    var sidebar = document.getElementById('sidebar');
+    function setMenuOpen(open) {
+        sidebar.classList.toggle('open', open);
+        menuToggle.setAttribute('aria-expanded', String(open));
+    }
+    menuToggle.addEventListener('click', function() { setMenuOpen(!sidebar.classList.contains('open')); });
+    sidebar.addEventListener('click', function(event) {
+        if (event.target.closest('a')) setMenuOpen(false);
+    });
+    document.addEventListener('keydown', function(event) {
+        if (event.key === 'Escape' && sidebar.classList.contains('open')) {
+            setMenuOpen(false);
+            menuToggle.focus();
+        }
+    });
+    window.addEventListener('hashchange', function() { closePanel(); closeModal(); navigate(); });
     document.addEventListener('DOMContentLoaded', function() {
-        navigate();
+        api('GET', '/api/access').then(function(access) {
+            projectScoped = access.project_scoped;
+            if (projectScoped) {
+                document.querySelectorAll('.nav-item').forEach(function(el) { el.hidden = el.dataset.route !== '/projects'; if (el.hidden) el.style.display = 'none'; });
+                if (!location.hash || location.hash === '#/') { location.hash = '#/projects'; return; }
+            }
+            navigate();
+        }).catch(function(err) { showError(err.message); });
     });
 })();
 `

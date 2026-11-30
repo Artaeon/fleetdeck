@@ -45,12 +45,6 @@ finding is intentionally synthetic, make the value less secret-like where
 possible. Add a fingerprint exception only after explicit review and document
 why the fixture cannot grant access.
 
-## Mealtime integrations
+## Deployment integrations and acceptance evidence
 
-FleetDeck may implement a generic signed release or deployment-job contract
-that Mealtime also uses. The public contract must not embed Mealtime tenant
-names, domains, server fingerprints, credentials or rollout policy. Those are
-private Fleet Manager inputs supplied at runtime.
-
-The current product-neutral contract and its fail-closed execution boundary are
-documented in [RELEASE_JOBS.md](RELEASE_JOBS.md).
+A public release-job contract can support multiple operators. Each integration supplies its private tenant names, routes, server identities and approval policy at runtime. Publish synthetic report fixtures and aggregate CI results. Keep real PDFs, Telegram updates, chat IDs, SSH journals and live acceptance records in operator-controlled storage. Review the author and committer fields before pushing because Git publishes these identities with the change. [Release jobs](RELEASE_JOBS.md)

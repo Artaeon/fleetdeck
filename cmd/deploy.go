@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"github.com/fleetdeck/fleetdeck/internal/compose"
 	"os"
 	"path/filepath"
 	"strings"
@@ -168,6 +169,12 @@ For immutable releases and reviewed migrations, see 'fleetdeck release'.`,
 			return fmt.Errorf("invalid project name %q: %w", name, err)
 		}
 
+		if server == "" {
+			if err := cfg.Release.CheckSourceDeploy(name); err != nil {
+				return err
+			}
+		}
+
 		// Auto-generate missing deployment files
 		generated := generateMissingFiles(absDir, name, domain, result)
 		for _, g := range generated {
@@ -258,6 +265,9 @@ func deployLocal(cmd *cobra.Command, dir, name, domain string, prof *profiles.Pr
 	}
 	defer lock.Release()
 
+	if err := compose.CheckPlan(cmd.Context(), projectPath, filepath.Join(projectPath, "docker-compose.yml")); err != nil {
+		return err
+	}
 	// Pre-deploy snapshot to protect against failed deployments
 	autoSnapshot(name, "deploy")
 
@@ -600,7 +610,7 @@ func rollbackToPreDeploySnapshot(projectName, mode string) error {
 		if b.Trigger != "pre-deploy" {
 			continue
 		}
-		if err := backup.RestoreBackup(b.Path, p.ProjectPath, restoreOpts); err != nil {
+		if err := backup.RestoreRegistered(cfg, d, p, b, restoreOpts, "", ""); err != nil {
 			audit.Log("deploy.watch.rollback", projectName, err.Error(), false)
 			return fmt.Errorf("restoring snapshot %s: %w", b.ID[:minInt(12, len(b.ID))], err)
 		}

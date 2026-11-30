@@ -230,3 +230,58 @@ behind an operator-owned SSH forced command. It accepts only literal `status` an
 `apply`, requires an exact component/image-repository allowlist and refuses
 production. See [GitHub Actions and gated staging](GITHUB_STAGING.md) for the
 workflow, account policy, deployment protections and setup tests.
+
+## Canary-first rollout on staging receivers
+
+Assign a distinct SSH alias to each operator-configured forced-command staging receiver. Enroll its host key and use a per-target identity. Place each validated release manifest and the operator-owned plan in the same private directory. Each manifest uses the same release ID, manifest digest and component image digests, with a unique job ID and the expected current release of that target. Use a target-specific HTTPS readiness endpoint.
+
+```json
+{
+  "observation_seconds": 60,
+  "nodes": [
+    {"host":"calendar-canary","manifest":"canary.json","probe":"https://canary.example.org/ready"},
+    {"host":"calendar-next","manifest":"next.json","probe":"https://next.example.org/ready"}
+  ]
+}
+```
+
+Run `fleetdeck release rollout plan.json` for offline validation. Add `--apply` to contact the first receiver. For each node, FleetDeck checks the returned job identity and readiness, then samples the active release and HTTPS response on every updated node three times across the observation window. The first failure stops further hosts. Rerunning the same manifests relies on receiver idempotency and rechecks the running release. A rollback of previously updated nodes is a separate release decision. Traffic-level error budgets, database failover and production multi-host orchestration require their own operating plan.
+
+After a client disconnect or host restart, `fleetdeck release inspect JOB_ID` shows the durable reservation, target, requested manifest, recorded result and last committed release. A running reservation has no confirmed terminal result. Compare live image identity, data migration and readiness before any recovery decision. A failed replay continues to return a failure.
+
+## Require a recovery rehearsal before production
+
+Enroll an existing production target after FleetDeck has recorded its first successful immutable release. Set up the production backup provider described above. Add the following table to that target's operator-owned configuration, substituting the real transport path and the worker's public key.
+
+```toml
+[release.targets.calendar-prod.rehearsal]
+command = "/usr/local/libexec/fleetdeck-calendar-rehearsal"
+worker_key = "ssh-ed25519 <worker-public-key>"
+```
+
+Every release to this target must identify the current release. After preflight and verification of the fresh encrypted offsite backup, FleetDeck asks a dedicated Linux VM to restore it, run the candidate and switch back to the previous version on the **same migrated data**. This also applies to jobs that declare no migration. Unavailable workers, invalid signatures, mismatched work, failed checks and failed cleanup stop the job before the production apply step. Use the immutable release path for enrolled projects. The source deploy CLI, receiver, direct migration, dashboard deployment and GitHub push deployment reject enrolled project names.
+
+If an application image starts its server unconditionally, set `migration_entrypoint` on the release target to an absolute executable inside the migration image. For example, `migration_entrypoint = "/usr/local/bin/php"` and `migration_args = ["artisan", "migrate", "--force"]` run that program with those arguments. The target policy supplies the entrypoint to both production and the rehearsal.
+
+The transport is a fixed root-owned executable on the production host. It accepts one JSON request on stdin and returns one JSON receipt on stdout. A typical transport execs SSH with a pinned host key, batch mode, no forwarding and an account restricted to a single forced command. On the separate worker that command invokes:
+
+```sh
+fleetdeck release rehearse --target calendar-prod --project calendar \
+  --adapter /usr/local/libexec/fleetdeck-calendar-check \
+  --signing-key /etc/fleetdeck/rehearsal/worker
+```
+
+Give the receiver a private Ed25519 key and the root-owned, site-specific adapter. Keep the key file private and its directories root-owned and protected against writes by other users. Enroll the public key independently on the production host. Limit the worker's access to a read-only offsite backup, test credentials and disposable storage. Isolate networks, databases and queues, and disable real email, payments and webhooks on the copy. The worker signs the result of the configured adapter. Its key, adapter and isolation settings are part of the trust boundary. The different Linux boot identifiers detect accidental same-kernel execution.
+
+FleetDeck invokes each adapter phase separately with the phase name as its only argument and the same request on stdin. Validate the backup ID, manifest digest, target, image mapping and migration command against local enrollment. Use the challenge to namespace disposable resources. FleetDeck permits one active rehearsal per worker key. Serialize any resources shared across worker keys, make cleanup idempotent and expire orphaned resources after a worker crash.
+
+| Phase | What the adapter must establish |
+| --- | --- |
+| `restore-offsite` | Retrieve and verify the requested backup, restore it to a clean destination and read a known application record. |
+| `apply-candidate` | Start the requested immutable images and execute the enrolled migration if present, in the same order as production. |
+| `check-candidate` | Read recovered data, commit a new application record and read it back. Retain its identity for the previous version. |
+| `start-previous` | Start the exact previous release against the migrated copy. Keep the database and the candidate's committed write. |
+| `check-previous` | Read the candidate's write, commit another record with the previous release and verify it. |
+| `cleanup` | Remove disposable runtimes, data and credentials for this challenge. FleetDeck also invokes this phase after a failed check. |
+
+The transport has a 20-minute deadline. The worker allows 18 minutes for the five checks and a separate minute for cleanup. A successful job stores the challenge, work digest, worker boot digest, signature, worker key fingerprint, restore duration and total rehearsal duration. The recorded durations measure work on the rehearsal VM. The two-host CI drill exercises an Easy!Appointments upgrade and an additive MySQL migration through the application booking API. Other applications supply their own data and read/write checks.

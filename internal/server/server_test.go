@@ -513,7 +513,7 @@ func TestSecurityHeadersPresent(t *testing.T) {
 			"X-Frame-Options":         "DENY",
 			"X-Content-Type-Options":  "nosniff",
 			"Referrer-Policy":         "strict-origin-when-cross-origin",
-			"Content-Security-Policy": "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'",
+			"Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
 		}
 
 		for name, expected := range headers {
@@ -716,7 +716,7 @@ func TestProjectNameValidRegex(t *testing.T) {
 		"myapp",
 		"my-app",
 		"app123",
-		"a1",
+		"a", "a1",
 		"test-project-01",
 	}
 	for _, name := range valid {
@@ -733,7 +733,6 @@ func TestProjectNameValidRegex(t *testing.T) {
 		"has space",
 		"has.dot",
 		"has_underscore",
-		"a", // too short (regex requires start + middle + end)
 	}
 	for _, name := range invalid {
 		if validProjectName.MatchString(name) {

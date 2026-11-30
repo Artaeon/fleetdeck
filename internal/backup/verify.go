@@ -28,20 +28,31 @@ type VerifyResult struct {
 // VerifyBackup reads the manifest from backupPath and verifies every component
 // file exists and passes integrity checks. Config files are validated by
 // recomputing SHA256 and comparing against the manifest checksum. Database
-// dumps (.gz) and volume archives (.tar.gz) are validated by checking that
-// they are valid gzip streams.
+// dumps and volume archives require valid gzip streams and, since version 2,
+// a matching digest of the archived bytes.
 func VerifyBackup(backupPath string) ([]VerifyResult, error) {
-	manifest, err := ReadManifest(backupPath)
+	return VerifyExpectedBackup(backupPath, "")
+}
+
+func VerifyExpectedBackup(backupPath, expected string) ([]VerifyResult, error) {
+	manifest, err := ReadExpectedManifest(backupPath, expected)
 	if err != nil {
 		return nil, fmt.Errorf("reading manifest: %w", err)
 	}
 
+	if len(manifest.Components) == 0 {
+		return nil, fmt.Errorf("backup manifest contains no components")
+	}
 	return verifyManifest(backupPath, manifest), nil
 }
 
 func verifyManifest(backupPath string, manifest *Manifest) []VerifyResult {
 	var results []VerifyResult
 	for _, comp := range manifest.Components {
+		if manifest.Version == currentManifestVersion && comp.Checksum == "" {
+			results = append(results, VerifyResult{Component: comp, Status: VerifyFailed, Error: fmt.Errorf("missing SHA-256 in version %s manifest", manifest.Version)})
+			continue
+		}
 		result := verifyComponent(backupPath, comp)
 		results = append(results, result)
 	}

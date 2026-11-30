@@ -42,6 +42,9 @@ func (r *commandRunnerStub) Run(_ context.Context, directory, executable string,
 	if r.failAt > 0 && len(r.calls) == r.failAt {
 		return "", errors.New("forced command failure")
 	}
+	if len(args) >= 3 && strings.Join(args[len(args)-3:], " ") == "config --format json" {
+		return `{"name":"fixture","services":{"api":{"image":"fixture/api"},"web":{"image":"fixture/web"}}}`, nil
+	}
 	if len(args) >= 2 && args[len(args)-2] == "config" && args[len(args)-1] == "--services" {
 		if r.servicesOutput != "" {
 			return r.servicesOutput, nil
@@ -615,5 +618,19 @@ func TestComposeRuntimeUsesConfiguredProviderForProductionOnly(t *testing.T) {
 	}
 	if provider.calls != 1 {
 		t.Fatalf("provider called for staging: %d", provider.calls)
+	}
+}
+
+func TestComposeRuntimeRunsTheOperatorMigrationEntrypoint(t *testing.T) {
+	runtime, job, runner, _ := composeRuntimeHarness(t)
+	p := runtime.config.Release.Targets[job.Target.ID]
+	p.MigrationEntrypoint = "/usr/local/bin/php"
+	p.MigrationArgs = []string{"-r", "example();"}
+	runtime.config.Release.Targets[job.Target.ID] = p
+	if _, err := runtime.Apply(context.Background(), job); err != nil {
+		t.Fatal(err)
+	}
+	if len(runner.calls) != 2 || !strings.HasSuffix(strings.Join(runner.calls[0].args, " "), "run --rm --no-deps --entrypoint /usr/local/bin/php api -r example();") {
+		t.Fatalf("unexpected migration calls: %v", runner.calls)
 	}
 }

@@ -102,8 +102,8 @@ func TestCreateBackupFullFlow(t *testing.T) {
 		t.Fatalf("parse manifest: %v", err)
 	}
 
-	if manifest.Version != "1" {
-		t.Errorf("expected version 1, got %s", manifest.Version)
+	if manifest.Version != "2" {
+		t.Errorf("expected version 2, got %s", manifest.Version)
 	}
 	if manifest.ProjectName != "create-full" {
 		t.Errorf("expected project name create-full, got %s", manifest.ProjectName)
@@ -130,6 +130,10 @@ func TestCreateBackupFullFlow(t *testing.T) {
 	dbRecord, err := database.GetBackupRecord(record.ID)
 	if err != nil {
 		t.Fatalf("get backup record: %v", err)
+	}
+	digest := sha256.Sum256(data)
+	if dbRecord.ManifestSHA256 != hex.EncodeToString(digest[:]) || record.ManifestSHA256 != dbRecord.ManifestSHA256 {
+		t.Fatal("created manifest digest was not retained")
 	}
 	if dbRecord.ID != record.ID {
 		t.Errorf("DB record ID mismatch")
@@ -341,7 +345,7 @@ func TestRestoreBackupConfigFilesOnly(t *testing.T) {
 	os.WriteFile(filepath.Join(backupDir, "manifest.json"), data, 0644)
 
 	// Restore with FilesOnly (no docker needed) and NoStart
-	err := RestoreBackup(backupDir, projectDir, RestoreOptions{FilesOnly: true, NoStart: true})
+	err := restoreBackup(backupDir, projectDir, RestoreOptions{FilesOnly: true, NoStart: true})
 	if err != nil {
 		t.Fatalf("RestoreBackup: %v", err)
 	}
@@ -423,7 +427,7 @@ func TestRestoreBackupOnlyConfigsRestored(t *testing.T) {
 	data, _ := json.MarshalIndent(manifest, "", "  ")
 	os.WriteFile(filepath.Join(backupDir, "manifest.json"), data, 0644)
 
-	err := RestoreBackup(backupDir, projectDir, RestoreOptions{FilesOnly: true, NoStart: true})
+	err := restoreBackup(backupDir, projectDir, RestoreOptions{FilesOnly: true, NoStart: true})
 	if err != nil {
 		t.Fatalf("RestoreBackup: %v", err)
 	}
@@ -442,7 +446,7 @@ func TestRestoreBackupMissingManifest(t *testing.T) {
 	backupDir := t.TempDir()
 	projectDir := t.TempDir()
 
-	err := RestoreBackup(backupDir, projectDir, RestoreOptions{FilesOnly: true, NoStart: true})
+	err := restoreBackup(backupDir, projectDir, RestoreOptions{FilesOnly: true, NoStart: true})
 	if err == nil {
 		t.Fatal("expected error for missing manifest")
 	}
@@ -457,7 +461,7 @@ func TestRestoreBackupInvalidManifest(t *testing.T) {
 
 	os.WriteFile(filepath.Join(backupDir, "manifest.json"), []byte("not json"), 0644)
 
-	err := RestoreBackup(backupDir, projectDir, RestoreOptions{FilesOnly: true, NoStart: true})
+	err := restoreBackup(backupDir, projectDir, RestoreOptions{FilesOnly: true, NoStart: true})
 	if err == nil {
 		t.Fatal("expected error for invalid manifest")
 	}
@@ -481,7 +485,7 @@ func TestRestoreBackupVerificationFailure(t *testing.T) {
 	data, _ := json.MarshalIndent(manifest, "", "  ")
 	os.WriteFile(filepath.Join(backupDir, "manifest.json"), data, 0644)
 
-	err := RestoreBackup(backupDir, projectDir, RestoreOptions{FilesOnly: true, NoStart: true})
+	err := restoreBackup(backupDir, projectDir, RestoreOptions{FilesOnly: true, NoStart: true})
 	if err == nil {
 		t.Fatal("expected error for verification failure")
 	}
@@ -515,7 +519,7 @@ func TestRestoreBackupMissingSourceFileSkipped(t *testing.T) {
 
 	// Now remove the source file after manifest is written (simulates partial corruption after verify)
 	// Actually, we can't do this because verify runs first. Instead, test with all files present.
-	err := RestoreBackup(backupDir, projectDir, RestoreOptions{FilesOnly: true, NoStart: true})
+	err := restoreBackup(backupDir, projectDir, RestoreOptions{FilesOnly: true, NoStart: true})
 	if err != nil {
 		t.Fatalf("RestoreBackup: %v", err)
 	}
@@ -1551,7 +1555,7 @@ func TestRestoreBackupVolumeNamedVolumeDockerFails(t *testing.T) {
 	// restore cannot succeed here (no usable docker / not a real tar), and a
 	// failed component must now surface as an error rather than being swallowed
 	// and reported as a successful restore.
-	err := RestoreBackup(backupDir, projectDir, RestoreOptions{VolumesOnly: true, NoStart: true})
+	err := restoreBackup(backupDir, projectDir, RestoreOptions{VolumesOnly: true, NoStart: true})
 	if err == nil {
 		t.Fatal("expected RestoreBackup to fail when a volume component cannot be restored")
 	}
@@ -1586,7 +1590,7 @@ func TestRestoreBackupDBDockerFails(t *testing.T) {
 	// DBOnly + NoStart. The DB container cannot start / the dump cannot be
 	// imported here, and that failure must now surface as an error rather than
 	// being swallowed and reported as a successful restore.
-	err := RestoreBackup(backupDir, projectDir, RestoreOptions{DBOnly: true, NoStart: true})
+	err := restoreBackup(backupDir, projectDir, RestoreOptions{DBOnly: true, NoStart: true})
 	if err == nil {
 		t.Fatal("expected RestoreBackup to fail when a database component cannot be restored")
 	}
@@ -1694,7 +1698,7 @@ func TestRestoreStopsBeforeChangingFilesWhenDockerFails(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(backupDir, "manifest.json"), data, 0600); err != nil {
 		t.Fatal(err)
 	}
-	err := RestoreBackup(backupDir, projectDir, RestoreOptions{FilesOnly: true, NoStart: true})
+	err := restoreBackup(backupDir, projectDir, RestoreOptions{FilesOnly: true, NoStart: true})
 	if err == nil || !strings.Contains(err.Error(), "stopping project before restore") {
 		t.Fatalf("expected stop failure, got %v", err)
 	}

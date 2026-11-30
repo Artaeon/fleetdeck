@@ -1,0 +1,73 @@
+x-fleetdeck:
+  edge-network: fleetdeck-{{.Name}}-edge
+services:
+  app:
+    labels:
+      - "traefik.enable=false"
+    pull_policy: never
+    image: "${CALDIY_REPOSITORY:+${CALDIY_REPOSITORY}@}sha256:${CALDIY_SHA256:?set reviewed image digest}"
+    cap_drop: [NET_RAW]
+    networks: [default, database]
+    environment:
+      NEXT_PUBLIC_WEBAPP_URL: https://{{.Domain}}
+      NEXTAUTH_URL: https://{{.Domain}}
+      NEXTAUTH_SECRET: ${AUTH_SECRET:?required}
+      CALENDSO_ENCRYPTION_KEY: ${ENCRYPTION_KEY:?required}
+      CALCOM_TELEMETRY_DISABLED: "1"
+      DATABASE_HOST: postgres:5432
+      DATABASE_URL: postgresql://calendar:${DB_PASSWORD:?required}@postgres:5432/calendar
+      DATABASE_DIRECT_URL: postgresql://calendar:${DB_PASSWORD:?required}@postgres:5432/calendar
+      REDIS_URL: redis://redis:6379
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/auth/login',{redirect:'manual'}).then(r=>process.exit(r.status>=200&&r.status<400?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      start_period: 150s
+      retries: 15
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+    ports:
+      - "127.0.0.1::3000"
+    restart: unless-stopped
+    pids_limit: 256
+    mem_limit: 2g
+    security_opt: [no-new-privileges:true]
+  postgres:
+    image: postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+    restart: unless-stopped
+    security_opt: [no-new-privileges:true]
+    cap_drop: [NET_RAW]
+    pids_limit: 256
+    mem_limit: 512m
+    environment:
+      POSTGRES_DB: calendar
+      POSTGRES_USER: calendar
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?required}
+    networks: [database]
+    volumes: [db-data:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "calendar"]
+      interval: 10s
+      retries: 10
+  redis:
+    image: redis:8-alpine@sha256:5af80107c1eeecb484a2269b80a26d12bfa6521787da4663bd9f19f60a163483
+    restart: unless-stopped
+    networks: [database]
+    security_opt: [no-new-privileges:true]
+    cap_drop: [NET_RAW]
+    pids_limit: 128
+    mem_limit: 256m
+    volumes: [redis-data:/data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      retries: 5
+volumes:
+  db-data: {}
+  redis-data: {}
+networks:
+  default:
+    name: fleetdeck-{{.Name}}-edge
+    external: true
+  database: {internal: true}

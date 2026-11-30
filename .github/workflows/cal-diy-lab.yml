@@ -1,0 +1,23 @@
+name: Cal.diy lab
+on:
+  pull_request:
+    paths:
+      - internal/templates/catalog/build-cal-diy.sh
+      - .github/workflows/cal-diy-lab.yml
+      - internal/templates/catalog/cal-diy-lab.yaml
+      - tests/integration/cal-diy-lab.sh
+permissions:
+  contents: read
+jobs:
+  build:
+    name: Build and start the pinned Cal.diy lab
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - run: bash internal/templates/catalog/build-cal-diy.sh https://calendar.example.test
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - run: go build -o "$RUNNER_TEMP/fleetdeck" .
+      - run: sudo env RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" FLEETDECK_BINARY="$RUNNER_TEMP/fleetdeck" bash tests/integration/cal-diy-lab.sh

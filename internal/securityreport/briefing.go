@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -15,22 +16,27 @@ import (
 // Schedule uses local calendar boundaries, including clock changes. The scheduler
 // can retry every hour. Weekly evidence covers the seven *completed* local days.
 type Schedule struct {
-	FirstDate  string
-	ArchiveDir string
-	Edition    string
-	Location   *time.Location
-	Hour       int
-	Weekday    time.Weekday
+	TelegramViewDir string
+	TelegramPDF     bool
+	FirstDate       string
+	ArchiveDir      string
+	Edition         string
+	Location        *time.Location
+	Hour            int
+	Weekday         time.Weekday
 }
 
 func (s Schedule) Validate() error {
+	if s.TelegramViewDir != "" && (!s.TelegramPDF || !filepath.IsAbs(s.TelegramViewDir)) {
+		return fmt.Errorf("Telegram views require a PDF schedule and an absolute directory")
+	}
 	if s.FirstDate != "" {
 		if _, err := time.Parse(time.DateOnly, s.FirstDate); err != nil {
 			return fmt.Errorf("first delivery date must be YYYY-MM-DD")
 		}
 	}
-	if (s.Edition != "daily" && s.Edition != "weekly") || s.Location == nil || s.Hour < 0 || s.Hour > 23 || s.Weekday < time.Sunday || s.Weekday > time.Saturday {
-		return fmt.Errorf("provide a daily or weekly edition, timezone, weekday and hour (0–23)")
+	if (s.Edition != "daily" && s.Edition != "weekly" && s.Edition != "monthly") || s.Location == nil || s.Hour < 0 || s.Hour > 23 || s.Weekday < time.Sunday || s.Weekday > time.Saturday {
+		return fmt.Errorf("provide a daily, weekly or monthly edition, timezone, weekday and hour (0–23)")
 	}
 	return nil
 }
@@ -41,8 +47,22 @@ func (s Schedule) boundary(now time.Time) time.Time {
 	if s.Edition == "weekly" {
 		delta = (int(local.Weekday()) - int(s.Weekday) + 7) % 7
 	}
+	if s.Edition == "monthly" {
+		delta = local.Day() - 1
+	}
 	d := local.AddDate(0, 0, -delta)
 	return time.Date(d.Year(), d.Month(), d.Day(), s.Hour, 0, 0, 0, s.Location)
+}
+
+func previousPeriod(t time.Time, edition string) time.Time {
+	switch edition {
+	case "daily":
+		return t.AddDate(0, 0, -1)
+	case "monthly":
+		return t.AddDate(0, -1, 0)
+	default:
+		return t.AddDate(0, 0, -7)
+	}
 }
 
 type dayCounts struct {
@@ -50,7 +70,27 @@ type dayCounts struct {
 	observed                    int
 	critical, warnings, unknown int
 }
+
+// ObservationGap describes consecutive local dates with no retained observation.
+type ObservationGap struct {
+	First string `json:"first_day"`
+	Last  string `json:"last_day"`
+	Days  int    `json:"days"`
+}
+
+type DayCoverage struct {
+	Full    int `json:"all_hosts"`
+	Partial int `json:"some_hosts"`
+	Missing int `json:"no_hosts"`
+}
+
+func (c DayCoverage) text(de bool) string {
+	return fmt.Sprintf(words(de, "Days: %d fully observed · %d partially observed · %d without observations", "Tage: %d vollständig erfasst · %d teilweise erfasst · %d ohne Messung"), c.Full, c.Partial, c.Missing)
+}
+
 type periodEvidence struct {
+	coverage   DayCoverage
+	gaps       map[string]ObservationGap
 	first, end time.Time
 	days       []dayCounts
 	byHost     map[string]int
@@ -59,11 +99,11 @@ type periodEvidence struct {
 func (r Report) period(s Schedule) periodEvidence {
 	end := s.boundary(r.GeneratedAt)
 	if end.After(r.GeneratedAt) {
-		end = end.AddDate(0, 0, -7)
+		end = previousPeriod(end, s.Edition)
 	}
 	end = time.Date(end.Year(), end.Month(), end.Day(), 0, 0, 0, 0, s.Location)
-	first := end.AddDate(0, 0, -7)
-	p := periodEvidence{first: first, end: end, byHost: map[string]int{}}
+	first := previousPeriod(end, s.Edition)
+	p := periodEvidence{first: first, end: end, byHost: map[string]int{}, gaps: map[string]ObservationGap{}}
 	for d := first; d.Before(end); d = d.AddDate(0, 0, 1) {
 		p.days = append(p.days, dayCounts{date: d})
 	}
@@ -86,15 +126,38 @@ func (r Report) period(s Schedule) periodEvidence {
 		if n.evidence != "" && len(n.Controls) == 0 && n.Source != "observer" {
 			add(securitywatch.Observation{CheckedAt: n.CheckedAt, Critical: n.Critical, Warnings: n.Warnings, Unknown: n.Unknown})
 		}
+		p.byHost[n.Label] = 0
+		var gap ObservationGap
 		for i := range p.days {
 			d := &p.days[i]
-			if h, ok := latest[d.date.Format(time.DateOnly)]; ok {
+			date := d.date.Format(time.DateOnly)
+			if h, ok := latest[date]; ok {
+				gap = ObservationGap{}
 				d.observed++
 				d.critical += h.Critical
 				d.warnings += h.Warnings
 				d.unknown += h.Unknown
 				p.byHost[n.Label]++
+			} else {
+				if gap.Days == 0 {
+					gap.First = date
+				}
+				gap.Days++
+				gap.Last = date
+				if gap.Days > p.gaps[n.Label].Days {
+					p.gaps[n.Label] = gap
+				}
 			}
+		}
+	}
+	for _, day := range p.days {
+		switch day.observed {
+		case 0:
+			p.coverage.Missing++
+		case len(r.Nodes):
+			p.coverage.Full++
+		default:
+			p.coverage.Partial++
 		}
 	}
 	return p
@@ -178,9 +241,12 @@ func (r Report) currentCounts() (scanned, critical, warnings, incomplete int) {
 func (r Report) briefingText(s Schedule, language string, changed map[string]bool) string {
 	de := language == "de"
 	var b strings.Builder
-	if s.Edition == "weekly" {
+	if s.Edition != "daily" || s.TelegramPDF {
 		p := r.period(s)
 		fmt.Fprintf(&b, "%s – %s (%s)\n", p.first.Format(time.DateOnly), p.end.AddDate(0, 0, -1).Format(time.DateOnly), s.Location)
+		if s.TelegramPDF {
+			fmt.Fprintln(&b, p.coverage.text(de))
+		}
 	} else {
 		fmt.Fprintf(&b, "%s · %s\n", r.GeneratedAt.In(s.Location).Format(time.DateOnly), s.Location)
 	}
@@ -189,6 +255,9 @@ func (r Report) briefingText(s Schedule, language string, changed map[string]boo
 		fmt.Fprintf(&b, words(de, "Current scans 0/%d · %d findings from additional controls · %d incomplete checks\n", "Aktuelle Scans 0/%d · %d Hinweise aus Zusatzkontrollen · %d ungeklärte Prüfungen\n"), len(r.Nodes), warnings, incomplete)
 	} else {
 		fmt.Fprintf(&b, words(de, "Current scans %d/%d · %d critical · %d findings/updates · %d incomplete\n", "Aktuelle Scans %d/%d · %d kritisch · %d Hinweise/Updates · %d ungeklärte Prüfungen\n"), scanned, len(r.Nodes), critical, warnings, incomplete)
+	}
+	if len(r.Recovery) > 0 {
+		fmt.Fprintln(&b, recoverySummary(r.Recovery, de))
 	}
 	lines := 0
 	for _, n := range r.priorities() {

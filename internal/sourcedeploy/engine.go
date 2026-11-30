@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	composepolicy "github.com/fleetdeck/fleetdeck/internal/compose"
 	"io"
 	"os"
 	"os/exec"
@@ -67,14 +68,14 @@ type Engine struct {
 	DB          *db.DB
 	Runner      Runner
 	CreateUser  func(string, string) error
-	Backup      func(*config.Config, *db.DB, *db.Project) (*db.BackupRecord, error)
+	Backup      func(*config.Config, *db.DB, *db.Project, []string) (*db.BackupRecord, error)
 	PrepareEdge func(context.Context, string, string) error
 }
 
 func New(c *config.Config, d *db.DB) *Engine {
 	return &Engine{Config: c, DB: d, Runner: LocalRunner{}, CreateUser: project.CreateLinuxUser,
-		Backup: func(c *config.Config, d *db.DB, p *db.Project) (*db.BackupRecord, error) {
-			return backup.CreateBackup(c, d, p, "snapshot", "source-deploy", backup.Options{})
+		Backup: func(c *config.Config, d *db.DB, p *db.Project, files []string) (*db.BackupRecord, error) {
+			return backup.CreateBackup(c, d, p, "snapshot", "source-deploy", backup.Options{SourceFiles: files})
 		},
 		PrepareEdge: func(ctx context.Context, dir, file string) error {
 			return edge.Prepare(dir, file, edge.LocalRunner{Context: ctx})
@@ -82,30 +83,8 @@ func New(c *config.Config, d *db.DB) *Engine {
 	}
 }
 
-type serviceModel struct {
-	Image  string            `json:"image"`
-	Labels map[string]string `json:"labels"`
-	Build  *struct {
-		Context    string `json:"context"`
-		Dockerfile string `json:"dockerfile"`
-	} `json:"build"`
-	Volumes []struct {
-		Type     string `json:"type"`
-		Source   string `json:"source"`
-		ReadOnly bool   `json:"read_only"`
-	} `json:"volumes"`
-	Privileged  bool              `json:"privileged"`
-	NetworkMode string            `json:"network_mode"`
-	PID         string            `json:"pid"`
-	IPC         string            `json:"ipc"`
-	Devices     []json.RawMessage `json:"devices"`
-	CapAdd      []string          `json:"cap_add"`
-	SecurityOpt []string          `json:"security_opt"`
-}
-type model struct {
-	Name     string                  `json:"name"`
-	Services map[string]serviceModel `json:"services"`
-}
+type serviceModel = composepolicy.ServiceModel
+type model = composepolicy.Model
 
 func (e *Engine) compose(ctx context.Context, dir, name, file string, args ...string) ([]byte, error) {
 	base := []string{"compose", "--project-name", name, "--file", file}
@@ -122,40 +101,12 @@ func (e *Engine) model(ctx context.Context, dir, name, file string) (model, erro
 	}
 	return m, nil
 }
-func validateRuntime(m model, stage string) error {
-	for name, s := range m.Services {
-		if s.Privileged || s.NetworkMode == "host" || s.PID == "host" || s.IPC == "host" || len(s.Devices) > 0 || len(s.CapAdd) > 0 {
-			return fmt.Errorf("service %s requests privileged host access; use a separately reviewed deployment", name)
-		}
-		for _, option := range s.SecurityOpt {
-			if strings.Contains(option, "unconfined") {
-				return fmt.Errorf("service %s disables runtime confinement", name)
-			}
-		}
-		for _, v := range s.Volumes {
-			if v.Type == "bind" {
-				rel, err := filepath.Rel(stage, v.Source)
-				if err != nil || !filepath.IsLocal(rel) || rel == "." {
-					return fmt.Errorf("service %s bind mount escapes its project", name)
-				}
-				if filepath.Base(v.Source) == "docker.sock" {
-					return fmt.Errorf("service %s requests Docker socket access", name)
-				}
-			}
-		}
-		if s.Build != nil {
-			rel, err := filepath.Rel(stage, s.Build.Context)
-			if err != nil || !filepath.IsLocal(rel) {
-				return fmt.Errorf("service %s build context escapes its project", name)
-			}
-		}
-	}
-	return nil
-}
-
 func (e *Engine) Apply(ctx context.Context, o Options, input io.Reader, progress io.Writer) (Result, error) {
 	result := Result{Project: o.Name}
 	if err := project.ValidateName(o.Name); err != nil {
+		return result, err
+	}
+	if err := e.Config.Release.CheckSourceDeploy(o.Name); err != nil {
 		return result, err
 	}
 	if o.Timeout <= 0 || o.Timeout > time.Hour {
@@ -340,7 +291,7 @@ func (e *Engine) Apply(ctx context.Context, o Options, input io.Reader, progress
 	if err != nil {
 		return result, err
 	}
-	if err = validateRuntime(m, stage); err != nil {
+	if err = composepolicy.ValidateRuntime(m, stage); err != nil {
 		return result, err
 	}
 	for _, service := range m.Services {
@@ -400,14 +351,11 @@ func (e *Engine) Apply(ctx context.Context, o Options, input io.Reader, progress
 			return result, err
 		}
 		fmt.Fprintln(progress, "Creating server-side configuration, database and volume snapshot...")
-		record, err = e.Backup(e.Config, e.DB, p)
+		record, err = e.Backup(e.Config, e.DB, p, append(updates, private...))
 		if err != nil {
 			return result, fmt.Errorf("backup failed; no source files replaced: %w", err)
 		}
-		if err = backup.AddSourceFiles(path, record.Path, append(updates, private...)); err != nil {
-			return result, fmt.Errorf("source snapshot failed: %w", err)
-		}
-		checks, err := backup.VerifyBackup(record.Path)
+		checks, err := backup.VerifyExpectedBackup(record.Path, record.ManifestSHA256)
 		if err != nil || len(checks) == 0 || backup.HasFailures(checks) {
 			return result, fmt.Errorf("backup verification failed; no source files replaced")
 		}

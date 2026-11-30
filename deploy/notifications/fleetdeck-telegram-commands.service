@@ -1,0 +1,41 @@
+[Unit]
+Description=FleetDeck private read-only Telegram queries
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=fleetdeck-telegram-reader
+Group=fleetdeck-telegram-reader
+EnvironmentFile=/etc/fleetdeck/notifications/telegram-reader.env
+LoadCredential=telegram.json:/etc/fleetdeck/notifications/telegram.json
+RuntimeDirectory=fleetdeck-telegram-commands
+RuntimeDirectoryMode=0700
+StateDirectory=fleetdeck-telegram-commands
+StateDirectoryMode=0700
+ExecStartPre=/usr/bin/install -m 0600 %d/telegram.json /run/fleetdeck-telegram-commands/telegram.json
+ExecStart=/usr/local/bin/fleetdeck alert telegram-commands --telegram-config /run/fleetdeck-telegram-commands/telegram.json --reader-id ${TELEGRAM_READER_ID} --view-dir /var/lib/fleetdeck-telegram-view --state-file /var/lib/fleetdeck-telegram-commands/cursor.json
+Restart=on-failure
+RestartSec=30s
+UMask=0077
+CapabilityBoundingSet=
+NoNewPrivileges=true
+ProtectHome=true
+ProtectSystem=strict
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictNamespaces=true
+RestrictSUIDSGID=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LockPersonality=true
+ReadOnlyPaths=/var/lib/fleetdeck-telegram-view
+InaccessiblePaths=-/etc/fleetdeck -/run/docker.sock -/var/log/journal -/run/log/journal -/var/lib/fleetdeck -/var/lib/fleetdeck-security -/var/lib/fleetdeck-briefing-daily -/var/lib/fleetdeck-briefing-weekly -/var/lib/fleetdeck-briefing-monthly
+TasksMax=32
+MemoryMax=96M
+
+[Install]
+WantedBy=multi-user.target

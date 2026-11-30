@@ -40,7 +40,7 @@ func TestGeneratedServicesRestrictRuntimePrivileges(t *testing.T) {
 			t.Fatal(err)
 		}
 		for name, service := range cfg.Services {
-			if !slices.Contains(service.SecurityOpt, "no-new-privileges:true") || !slices.Contains(service.CapDrop, "NET_RAW") || service.Pids != 512 {
+			if !slices.Contains(service.SecurityOpt, "no-new-privileges:true") || (!slices.Contains(service.CapDrop, "NET_RAW") && !slices.Contains(service.CapDrop, "ALL")) || service.Pids <= 0 || service.Pids > 512 {
 				t.Errorf("service %s lacks runtime protections", name)
 			}
 		}

@@ -10,6 +10,16 @@ import (
 	"github.com/fleetdeck/fleetdeck/internal/templates"
 )
 
+// Keep generated credentials and private operator data out of image build contexts.
+const dockerIgnore = `.git
+.env
+.env.*
+**/.env
+**/.env.*
+.fleetdeck.lock
+deployments/
+`
+
 func ScaffoldProject(projectPath string, tmpl *templates.Template, data templates.TemplateData) error {
 	// Create directory structure
 	dirs := []string{
@@ -22,15 +32,24 @@ func ScaffoldProject(projectPath string, tmpl *templates.Template, data template
 		}
 	}
 
+	for name, content := range tmpl.Files {
+		if !filepath.IsLocal(name) || filepath.Base(name) != name {
+			return fmt.Errorf("invalid template filename %q", name)
+		}
+		if err := os.WriteFile(filepath.Join(projectPath, name), []byte(content), 0644); err != nil {
+			return err
+		}
+	}
 	// Render and write Dockerfile
 	dockerfile, err := templates.Render(tmpl.Dockerfile, data)
 	if err != nil {
 		return fmt.Errorf("rendering Dockerfile: %w", err)
 	}
-	if err := os.WriteFile(filepath.Join(projectPath, "Dockerfile"), []byte(dockerfile), 0644); err != nil {
-		return err
+	if dockerfile != "" {
+		if err := os.WriteFile(filepath.Join(projectPath, "Dockerfile"), []byte(dockerfile), 0644); err != nil {
+			return err
+		}
 	}
-
 	// Render and write docker-compose.yml
 	compose, err := templates.Render(tmpl.Compose, data)
 	if err != nil {
@@ -45,6 +64,9 @@ func ScaffoldProject(projectPath string, tmpl *templates.Template, data template
 		return err
 	}
 
+	if err := os.WriteFile(filepath.Join(projectPath, ".dockerignore"), []byte(dockerIgnore), 0644); err != nil {
+		return err
+	}
 	// Write .gitignore
 	if err := os.WriteFile(filepath.Join(projectPath, ".gitignore"), []byte(tmpl.GitIgnore), 0644); err != nil {
 		return err

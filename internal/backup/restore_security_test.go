@@ -43,7 +43,7 @@ func TestUnsafeManifestRejectedBeforeDocker(t *testing.T) {
 			putFakeDockerOnPath(t, "touch "+shellQuote(marker)+"\nexit 0\n")
 			os.WriteFile(filepath.Join(backupDir, "saved"), []byte("config"), 0600)
 			writeSecurityManifest(t, backupDir, tc.comp)
-			if err := RestoreBackup(backupDir, projectDir, RestoreOptions{NoStart: true}); err == nil {
+			if err := restoreBackup(backupDir, projectDir, RestoreOptions{NoStart: true}); err == nil {
 				t.Fatal("unsafe backup accepted")
 			}
 			if _, err := os.Stat(marker); !os.IsNotExist(err) {
@@ -106,7 +106,7 @@ func TestConfigRestoreRejectsDestinationLinksBeforeStopping(t *testing.T) {
 				os.Symlink(original, filepath.Join(projectDir, "linked"))
 			}
 			writeSecurityManifest(t, backupDir, first, second)
-			if err := RestoreBackup(backupDir, projectDir, RestoreOptions{FilesOnly: true}); err == nil {
+			if err := restoreBackup(backupDir, projectDir, RestoreOptions{FilesOnly: true}); err == nil {
 				t.Fatal("destination link accepted")
 			}
 			if _, err := os.Stat(marker); !os.IsNotExist(err) {
@@ -134,7 +134,7 @@ func TestConfigRestoreReplacesHardlinkWithoutChangingOutsideFile(t *testing.T) {
 	hash := sha256.Sum256(content)
 	os.WriteFile(filepath.Join(backupDir, "saved"), content, 0644)
 	writeSecurityManifest(t, backupDir, ComponentInfo{Type: "config", Name: "nginx.conf", Path: "saved", Checksum: hex.EncodeToString(hash[:])})
-	if err := RestoreBackup(backupDir, projectDir, RestoreOptions{FilesOnly: true, NoStart: true}); err != nil {
+	if err := restoreBackup(backupDir, projectDir, RestoreOptions{FilesOnly: true, NoStart: true}); err != nil {
 		t.Fatal(err)
 	}
 	for path, want := range map[string]string{original: "outside", filepath.Join(projectDir, "nginx.conf"): "restore"} {

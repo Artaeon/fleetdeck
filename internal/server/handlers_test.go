@@ -16,6 +16,7 @@ import (
 
 	"github.com/fleetdeck/fleetdeck/internal/config"
 	"github.com/fleetdeck/fleetdeck/internal/db"
+	"github.com/fleetdeck/fleetdeck/internal/recovery"
 )
 
 // ---------------------------------------------------------------------------
@@ -275,7 +276,21 @@ func TestHandleDeleteProjectInvalidName(t *testing.T) {
 	}
 }
 
+func mockComposeDown(t *testing.T, success bool) {
+	t.Helper()
+	dir := t.TempDir()
+	script := "#!/bin/sh\nexit 1\n"
+	if success {
+		script = "#!/bin/sh\n[ \"$*\" = \"compose down\" ]\n"
+	}
+	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+}
+
 func TestHandleDeleteProjectSuccess(t *testing.T) {
+	mockComposeDown(t, true)
 	srv, database := setupTestServer(t)
 
 	dir := t.TempDir()
@@ -311,6 +326,7 @@ func TestHandleDeleteProjectSuccess(t *testing.T) {
 }
 
 func TestHandleDeleteProjectKeepData(t *testing.T) {
+	mockComposeDown(t, true)
 	srv, database := setupTestServer(t)
 
 	dir := t.TempDir()
@@ -361,7 +377,7 @@ func TestHandleGitHubWebhookPushToMainMatchesProject(t *testing.T) {
 		Status:      "running",
 	})
 
-	body := `{"ref":"refs/heads/main","after":"abcdef1234567890abcdef","repository":{"full_name":"org/webhook-app"}}`
+	body := `{"ref":"refs/heads/main","after":"abcdef1234567890abcdef000000000000000000","repository":{"full_name":"org/webhook-app"}}`
 	req := signedWebhookRequest(t, body, "push")
 	w := httptest.NewRecorder()
 	srv.server.Handler.ServeHTTP(w, req)
@@ -398,7 +414,7 @@ func TestHandleGitHubWebhookPushToMasterBranch(t *testing.T) {
 		Template:    "node",
 	})
 
-	body := `{"ref":"refs/heads/master","after":"fedcba9876543210fedc","repository":{"full_name":"org/master-app"}}`
+	body := `{"ref":"refs/heads/master","after":"fedcba9876543210fedc00000000000000000000","repository":{"full_name":"org/master-app"}}`
 	req := signedWebhookRequest(t, body, "push")
 	w := httptest.NewRecorder()
 	srv.server.Handler.ServeHTTP(w, req)
@@ -492,11 +508,8 @@ func TestHandleGitHubWebhookShortCommitSHA(t *testing.T) {
 	w := httptest.NewRecorder()
 	srv.server.Handler.ServeHTTP(w, req)
 
-	var resp map[string]string
-	json.NewDecoder(w.Body).Decode(&resp)
-	// Short SHA (<=12 chars) is kept as-is
-	if resp["commit"] != "abc123" {
-		t.Errorf("expected commit=abc123 (not truncated), got %q", resp["commit"])
+	if w.Code != http.StatusBadRequest {
+		t.Errorf("short revision accepted: %d", w.Code)
 	}
 }
 
@@ -514,7 +527,7 @@ func TestHandleGitHubWebhookWithValidHMACMatchingProject(t *testing.T) {
 		Template:    "node",
 	})
 
-	body := `{"ref":"refs/heads/main","after":"abc123def456789","repository":{"full_name":"org/hmac-app"}}`
+	body := `{"ref":"refs/heads/main","after":"abc123def4567890000000000000000000000000","repository":{"full_name":"org/hmac-app"}}`
 
 	mac := hmac.New(sha256.New, []byte("test-webhook-secret"))
 	mac.Write([]byte(body))
@@ -1194,6 +1207,7 @@ func TestWebhookIgnoresVariousNonPushEvents(t *testing.T) {
 
 func TestHandleGetProjectResponseFormat(t *testing.T) {
 	srv, database := setupTestServer(t)
+	srv.cfg.Recovery = recovery.Config{Directory: filepath.Join(t.TempDir(), "evidence"), Projects: map[string]recovery.Objective{"format-test": {Owner: "ops", Probe: "read-write", RTO: "5m", RPO: "1m", MaxAge: "168h"}}}
 
 	dir := t.TempDir()
 	p := &db.Project{
@@ -1220,6 +1234,9 @@ func TestHandleGetProjectResponseFormat(t *testing.T) {
 		t.Fatalf("decode: %v", err)
 	}
 
+	if proj.Recovery == nil || proj.Recovery.Status != "never_tested" || proj.Recovery.RTO != nil || proj.Recovery.Objective.RPO != "1m" {
+		t.Fatalf("incorrect initial recovery state: %+v", proj.Recovery)
+	}
 	if proj.Name != "format-test" {
 		t.Errorf("Name = %q, want format-test", proj.Name)
 	}

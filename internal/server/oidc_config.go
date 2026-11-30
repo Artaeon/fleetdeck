@@ -18,6 +18,11 @@ func httpsURL(raw string, originOnly bool) (*url.URL, error) {
 }
 
 func ValidateDashboardAuth(cfg config.ServerConfig) error {
+	for _, grant := range cfg.OIDC.ProjectGrants {
+		if !cfg.OIDC.Enabled || !validProjectName.MatchString(grant.Project) || grant.Group == "" || len(grant.Group) > 100 || (grant.Role != "view" && grant.Role != "production" && grant.Role != "restore" && grant.Role != "staging") {
+			return fmt.Errorf("invalid OIDC project grant")
+		}
+	}
 	if !cfg.OIDC.Enabled {
 		return ValidateDashboardTokens(cfg.APIToken, cfg.MetricsToken)
 	}

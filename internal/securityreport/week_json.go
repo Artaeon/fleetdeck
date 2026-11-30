@@ -10,6 +10,8 @@ type WeekDay struct {
 	Unknown       *int   `json:"incomplete"`
 }
 type WeeklyReview struct {
+	Coverage    DayCoverage               `json:"day_coverage"`
+	LongestGaps map[string]ObservationGap `json:"longest_observation_gaps"`
 	Report
 	FirstDay    string         `json:"first_day"`
 	LastDay     string         `json:"last_day"`
@@ -20,7 +22,7 @@ type WeeklyReview struct {
 
 func (r Report) Week(s Schedule) WeeklyReview {
 	p := r.period(s)
-	review := WeeklyReview{Report: r, FirstDay: p.first.Format(time.DateOnly), LastDay: p.end.AddDate(0, 0, -1).Format(time.DateOnly), Timezone: s.Location.String(), DaysPerHost: p.byHost}
+	review := WeeklyReview{Report: r, FirstDay: p.first.Format(time.DateOnly), LastDay: p.end.AddDate(0, 0, -1).Format(time.DateOnly), Timezone: s.Location.String(), DaysPerHost: p.byHost, Coverage: p.coverage, LongestGaps: p.gaps}
 	for _, d := range p.days {
 		day := WeekDay{Date: d.date.Format(time.DateOnly), ObservedHosts: d.observed}
 		if d.observed > 0 {

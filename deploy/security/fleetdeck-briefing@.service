@@ -20,6 +20,7 @@ PrivateDevices=true
 PrivateTmp=true
 ProtectHome=true
 ProtectSystem=strict
+ReadWritePaths=-/var/lib/fleetdeck-telegram-view
 ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectControlGroups=true

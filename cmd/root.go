@@ -45,17 +45,17 @@ Features:
 
 		// Load custom templates from disk
 		if err := templates.LoadCustomTemplates(cfg.Server.BasePath); err != nil {
-			ui.Warn("Could not load custom templates: %v", err)
+			cmd.PrintErrf("Could not load custom templates: %v\n", err)
 		}
 
 		// Initialize audit logging
 		if cfg.Audit.Enabled {
 			if err := audit.Init(cfg.Audit.LogPath); err != nil {
-				ui.Warn("Could not initialize audit log: %v", err)
+				cmd.PrintErrf("Could not initialize audit log: %v\n", err)
 			}
 			if cfg.Audit.Journal {
 				if err := audit.EnableJournal(); err != nil {
-					ui.Warn("%v", err)
+					cmd.PrintErrln(err)
 				}
 			}
 		}

@@ -1,6 +1,9 @@
 package db
 
 import (
+	"database/sql"
+	"encoding/json"
+	"errors"
 	"time"
 
 	"github.com/google/uuid"
@@ -121,4 +124,73 @@ func (db *DB) PruneAllDeployments(keep int) (int64, error) {
 		total += n
 	}
 	return total, nil
+}
+
+func (db *DB) SetDeploymentCommit(id, sha string) error {
+	result, err := db.conn.Exec("UPDATE deployments SET commit_sha=? WHERE id=? AND status='deploying'", sha, id)
+	if err != nil {
+		return err
+	}
+	return requireOneUpdated(result, "deployment revision")
+}
+
+type RuntimeEvidence struct {
+	ModelSHA256 string            `json:"model_sha256,omitempty"`
+	CheckedAt   time.Time         `json:"checked_at"`
+	Outcome     string            `json:"outcome"`
+	Images      map[string]string `json:"images"`
+}
+
+func (db *DB) FinishWebDeployment(d *Deployment, status, message, projectStatus string, images map[string]string, modelSHA string) error {
+	tx, err := db.conn.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	at := time.Now().UTC()
+	res, err := tx.Exec("UPDATE deployments SET status=?, finished_at=?, log=? WHERE id=? AND project_id=? AND status='deploying'", status, at, message, d.ID, d.ProjectID)
+	if err != nil {
+		return err
+	}
+	if err = requireOneUpdated(res, "deployment completion"); err != nil {
+		return err
+	}
+	res, err = tx.Exec("UPDATE projects SET status=?,updated_at=? WHERE id=?", projectStatus, at, d.ProjectID)
+	if err != nil {
+		return err
+	}
+	if err = requireOneUpdated(res, "project completion"); err != nil {
+		return err
+	}
+	if len(images) > 0 {
+		outcome := "deployed"
+		if status == "failed" {
+			outcome = "runtime_restored"
+		}
+		data, err := json.Marshal(RuntimeEvidence{CheckedAt: at, Outcome: outcome, Images: images, ModelSHA256: modelSHA})
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec("INSERT INTO project_runtime_evidence(project_id,evidence) VALUES(?,?) ON CONFLICT(project_id) DO UPDATE SET evidence=excluded.evidence", d.ProjectID, string(data))
+		if err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (db *DB) LastRuntimeEvidence(projectID string) (*RuntimeEvidence, error) {
+	var data string
+	err := db.conn.QueryRow("SELECT evidence FROM project_runtime_evidence WHERE project_id=?", projectID).Scan(&data)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var e RuntimeEvidence
+	if err = json.Unmarshal([]byte(data), &e); err != nil {
+		return nil, err
+	}
+	return &e, nil
 }

@@ -1,10 +1,12 @@
 package monitor
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
-	"os"
 	"strings"
 	"sync"
 	"time"
@@ -12,12 +14,15 @@ import (
 
 // Target describes an endpoint to monitor.
 type Target struct {
-	Name           string        `json:"name"`
-	URL            string        `json:"url"`
-	Method         string        `json:"method"`
-	ExpectedStatus int           `json:"expected_status"`
-	Timeout        time.Duration `json:"timeout"`
-	Interval       time.Duration `json:"interval"`
+	Project         string        `json:"project,omitempty"`
+	Owner           string        `json:"owner,omitempty"`
+	RequireJSONTrue string        `json:"require_json_true,omitempty"`
+	Name            string        `json:"name"`
+	URL             string        `json:"url"`
+	Method          string        `json:"method"`
+	ExpectedStatus  int           `json:"expected_status"`
+	Timeout         time.Duration `json:"timeout"`
+	Interval        time.Duration `json:"interval"`
 }
 
 // NotificationText is trusted local copy for a specific check transition.
@@ -34,6 +39,8 @@ type CheckResult struct {
 	Error        string            `json:"error,omitempty"`
 	CheckedAt    time.Time         `json:"checked_at"`
 }
+
+const FailureReadiness = "readiness_unconfirmed"
 
 const FailureCloudflareChallenge = "cloudflare_challenge"
 
@@ -143,27 +150,19 @@ func (m *Monitor) Start(ctx context.Context) {
 			}()
 		}
 
-		// Initial check on all targets.
-		for _, t := range m.targets {
-			if ctx.Err() != nil {
-				break
-			}
-			r := m.CheckOnce(t)
-			m.record(r)
-		}
-
-		// Per-target tickers tracked with a WaitGroup so Stop() waits for
-		// all goroutines to finish.
+		// Bound simultaneous requests and let each target start independently.
+		slots := make(chan struct{}, 16)
+		// Stop waits for every target and the delivery worker to finish.
 		for _, t := range m.targets {
 			t := t
 			interval := t.Interval
-			if interval == 0 {
+			if interval <= 0 {
 				interval = 30 * time.Second
 			}
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				m.loop(ctx, t, interval)
+				m.loop(ctx, t, interval, slots)
 			}()
 		}
 
@@ -194,6 +193,10 @@ func (m *Monitor) Status() []CheckResult {
 
 // CheckOnce performs a single health check against the target.
 func (m *Monitor) CheckOnce(target Target) CheckResult {
+	return m.check(context.Background(), target)
+}
+
+func (m *Monitor) check(ctx context.Context, target Target) CheckResult {
 	result := CheckResult{
 		Target:    target,
 		CheckedAt: time.Now(),
@@ -214,7 +217,7 @@ func (m *Monitor) CheckOnce(target Target) CheckResult {
 
 	client := &http.Client{Timeout: timeout, CheckRedirect: func(req *http.Request, via []*http.Request) error {
 		// Do not follow away evidence that the original probe was challenged.
-		if req.Response != nil && isCloudflareChallenge(req.Response.Header) {
+		if target.RequireJSONTrue != "" || (req.Response != nil && isCloudflareChallenge(req.Response.Header)) {
 			return http.ErrUseLastResponse
 		}
 		if len(via) >= 10 {
@@ -223,7 +226,7 @@ func (m *Monitor) CheckOnce(target Target) CheckResult {
 		return nil
 	}}
 
-	req, err := http.NewRequest(method, target.URL, nil)
+	req, err := http.NewRequestWithContext(ctx, method, target.URL, nil)
 	if err != nil {
 		result.Error = err.Error()
 		return result
@@ -245,22 +248,40 @@ func (m *Monitor) CheckOnce(target Target) CheckResult {
 		return result
 	}
 	result.Healthy = resp.StatusCode == expectedStatus
+	if result.Healthy && target.RequireJSONTrue != "" {
+		const limit = 64 << 10
+		body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+		var fields map[string]json.RawMessage
+		result.Healthy = err == nil && len(body) <= limit && json.Unmarshal(body, &fields) == nil && bytes.Equal(fields[target.RequireJSONTrue], []byte("true"))
+		result.ResponseTime = time.Since(start)
+		if !result.Healthy {
+			result.FailureKind = FailureReadiness
+		}
+	}
 
 	return result
 }
 
 // loop runs periodic checks for a single target.
-func (m *Monitor) loop(ctx context.Context, target Target, interval time.Duration) {
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-
+func (m *Monitor) loop(ctx context.Context, target Target, interval time.Duration, slots chan struct{}) {
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
-			r := m.CheckOnce(target)
-			m.record(r)
+		case slots <- struct{}{}:
+		}
+		r := m.check(ctx, target)
+		<-slots
+		if ctx.Err() != nil {
+			return
+		}
+		m.record(r)
+		timer := time.NewTimer(interval)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
 		}
 	}
 }
@@ -268,17 +289,18 @@ func (m *Monitor) loop(ctx context.Context, target Target, interval time.Duratio
 // record stores the check result and notifies the alert manager. If a
 // StatePath is configured, it also persists state to disk.
 func (m *Monitor) record(r CheckResult) {
+	m.saveMu.Lock()
+	defer m.saveMu.Unlock()
+	if err := m.alerts.Process(r); err != nil {
+		m.fail(fmt.Errorf("cannot persist health alerts: %w", err))
+		return
+	}
 	m.mu.Lock()
 	m.results[r.Target.Name] = r
 	m.mu.Unlock()
-
-	if err := m.alerts.Process(r); err != nil {
-		m.fail(fmt.Errorf("cannot persist health alerts: %w", err))
-	}
-
 	if m.StatePath != "" {
-		if err := m.SaveStateToDisk(); err != nil {
-			fmt.Fprintf(os.Stderr, "failed to save monitor state: %v\n", err)
+		if err := m.saveSnapshot(); err != nil {
+			m.fail(fmt.Errorf("cannot publish monitor snapshot: %w", err))
 		}
 	}
 }

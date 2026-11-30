@@ -34,6 +34,7 @@ type Security struct {
 	CheckedAt       *time.Time `json:"checked_at,omitempty"`
 	Critical        int        `json:"critical"`
 	High            int        `json:"high"`
+	RuntimeCritical *int       `json:"runtime_critical,omitempty"`
 	RuntimeFindings int        `json:"runtime_findings"`
 	Unknown         int        `json:"unknown"`
 }
@@ -49,6 +50,11 @@ type Snapshot struct {
 	Projects    []Project `json:"projects"`
 	Monitoring  Checks    `json:"monitoring"`
 	Security    Security  `json:"security"`
+}
+
+// RuntimeCritical is a subset of RuntimeFindings. Older exporters cannot classify it.
+func (s Security) ValidRuntimeCounts() bool {
+	return s.RuntimeCritical == nil || (*s.RuntimeCritical >= 0 && *s.RuntimeCritical <= s.RuntimeFindings)
 }
 
 func ValidID(id string) bool { return identifier.MatchString(id) }
@@ -76,6 +82,9 @@ func (s Snapshot) Validate(node string, now time.Time) error {
 		if n < 0 || n > 1000000 {
 			return fmt.Errorf("invalid observation count")
 		}
+	}
+	if !s.Security.ValidRuntimeCounts() {
+		return fmt.Errorf("invalid runtime critical count")
 	}
 	// A fresh export cannot make old monitoring or scan observations fresh.
 	for _, c := range []struct {

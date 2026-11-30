@@ -37,6 +37,8 @@ func (report Report) EvidenceDigest() (string, error) {
 			continue
 		}
 		v := original
+		v.Packages = nil
+		v.DetailsOmitted = false
 		v.Findings = sortedFindings(v.Findings)
 		if err := add("image", v); err != nil {
 			return "", err

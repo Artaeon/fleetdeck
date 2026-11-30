@@ -2,8 +2,6 @@ package cmd
 
 import (
 	"fmt"
-	"os"
-	"strings"
 
 	"github.com/fleetdeck/fleetdeck/internal/backup"
 	"github.com/fleetdeck/fleetdeck/internal/ui"
@@ -15,8 +13,9 @@ var backupVerifyCmd = &cobra.Command{
 	Short: "Verify the integrity of a backup",
 	Long: `Verifies that all component files in a backup exist and pass integrity checks.
 
-Config files are verified by recomputing SHA256 checksums.
-Database dumps and volume archives are verified as valid gzip streams.`,
+New backups record SHA-256 for every component. Database dumps and volume archives
+are also checked as gzip streams. Version 1 archives without a recorded digest
+receive a gzip integrity check.`,
 	Args: cobra.ExactArgs(2),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		d := openDB()
@@ -27,29 +26,15 @@ Database dumps and volume archives are verified as valid gzip streams.`,
 
 		backupID := args[1]
 
-		// Find the backup by prefix match
-		backups, err := d.ListBackupRecords(p.ID, 0)
+		record, err := d.ResolveBackupRecord(p.ID, backupID)
 		if err != nil {
 			return err
 		}
 
-		var foundPath string
-		var foundID string
-		for _, b := range backups {
-			if strings.HasPrefix(b.ID, backupID) {
-				foundPath = b.Path
-				foundID = b.ID
-				break
-			}
-		}
-		if foundPath == "" {
-			return fmt.Errorf("backup %q not found for project %s", backupID, p.Name)
-		}
-
-		ui.Info("Verifying backup %s for %s...", foundID[:minInt(12, len(foundID))], ui.Bold(p.Name))
+		ui.Info("Verifying backup %s for %s...", record.ID, ui.Bold(p.Name))
 		fmt.Println()
 
-		results, err := backup.VerifyBackup(foundPath)
+		results, err := backup.VerifyExpectedBackup(record.Path, record.ManifestSHA256)
 		if err != nil {
 			return fmt.Errorf("verification failed: %w", err)
 		}
@@ -58,7 +43,11 @@ Database dumps and volume archives are verified as valid gzip streams.`,
 		for _, r := range results {
 			switch r.Status {
 			case backup.VerifyOK:
-				ui.Success("%-40s %s", r.Component.Name, "OK")
+				if r.Component.Checksum == "" {
+					ui.Warn("%-40s OK (legacy gzip integrity only)", r.Component.Name)
+				} else {
+					ui.Success("%-40s %s", r.Component.Name, "OK (SHA-256)")
+				}
 			case backup.VerifyMissing:
 				ui.Error("%-40s %s", r.Component.Name, "MISSING")
 			case backup.VerifyFailed:
@@ -72,8 +61,7 @@ Database dumps and volume archives are verified as valid gzip streams.`,
 
 		if backup.HasFailures(results) {
 			fmt.Println()
-			ui.Error("Backup verification FAILED")
-			os.Exit(1)
+			return fmt.Errorf("backup verification failed")
 		}
 
 		fmt.Println()

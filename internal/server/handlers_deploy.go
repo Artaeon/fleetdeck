@@ -6,6 +6,14 @@ import (
 	"net/http"
 )
 
+func (s *Server) allowSourceDeployment(w http.ResponseWriter, name string) bool {
+	if err := s.cfg.Release.CheckSourceDeploy(name); err != nil {
+		writeError(w, http.StatusConflict, err.Error())
+		return false
+	}
+	return true
+}
+
 func (s *Server) handleDeployProject(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	if !validProjectName.MatchString(name) {
@@ -16,6 +24,10 @@ func (s *Server) handleDeployProject(w http.ResponseWriter, r *http.Request) {
 	p, err := s.db.GetProject(name)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "project not found")
+		return
+	}
+
+	if !s.allowSourceDeployment(w, p.Name) {
 		return
 	}
 

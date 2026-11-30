@@ -144,8 +144,7 @@ does not replace changed alerts or silently collect state from other servers.
 
 A root service with Docker access remains trusted host administration despite
 systemd hardening. Its failure or a total server outage may prevent notifications:
-monitor the service from outside the host. Alerts are outbound only and do not
-authorize deployments, SSH access or software upgrades.
+monitor the service from outside the host. The watcher sends outbound alerts. A separately enrolled [private Telegram reader](NOTIFICATIONS.md#read-only-commands-in-a-private-chat) can answer questions about aggregate reports. SSH and deployment permissions are configured independently.
 
 ## Respond to a finding
 

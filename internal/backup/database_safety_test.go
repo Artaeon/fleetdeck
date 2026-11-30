@@ -2,6 +2,7 @@ package backup
 
 import (
 	"compress/gzip"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -82,13 +83,18 @@ func TestDatabaseDumpsArePrivate(t *testing.T) {
 	for _, mysql := range []bool{false, true} {
 		dir := t.TempDir()
 		var err error
+		var component *ComponentInfo
 		if mysql {
-			_, err = dumpMySQL("fixture", "db", map[string]string{"MYSQL_DATABASE": "fixture"}, dir)
+			component, err = dumpMySQL("fixture", "db", map[string]string{"MYSQL_DATABASE": "fixture"}, dir)
 		} else {
-			_, err = dumpPostgres("fixture", "db", nil, dir)
+			component, err = dumpPostgres("fixture", "db", nil, dir)
 		}
 		if err != nil {
 			t.Fatal(err)
+		}
+		want, err := fileSHA256(filepath.Join(dir, "db.sql.gz"))
+		if err != nil || len(want) != 64 || component.Checksum != want {
+			t.Fatalf("missing or incorrect dump checksum: %v", err)
 		}
 		info, err := os.Stat(filepath.Join(dir, "db.sql.gz"))
 		if err != nil || info.Mode().Perm() != 0600 {
@@ -136,5 +142,51 @@ esac
 	}
 	if err := restoreDatabase(f.Name(), dir, "db (PostgreSQL)"); err == nil {
 		t.Fatal("SQL error reported as success")
+	}
+}
+
+func TestDatabaseDumpVersionedVerification(t *testing.T) {
+	dir := t.TempDir()
+	component := ComponentInfo{Type: "database", Name: "db (MySQL)", Path: "db.sql.gz"}
+	path := filepath.Join(dir, component.Path)
+	writeDump := func(payload string) {
+		t.Helper()
+		file, err := os.Create(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writer := gzip.NewWriter(file)
+		if _, err = writer.Write([]byte(payload)); err != nil {
+			t.Fatal(err)
+		}
+		if err = writer.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err = file.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeDump("original database")
+	digest, err := fileSHA256(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeDump("replacement database")
+	for _, tc := range []struct {
+		version, sum string
+		allow        bool
+	}{{"2", digest, false}, {"2", "", false}, {"1", "", true}, {"9", "", false}} {
+		component.Checksum = tc.sum
+		data, err := json.Marshal(Manifest{Version: tc.version, Components: []ComponentInfo{component}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = os.WriteFile(filepath.Join(dir, "manifest.json"), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		results, err := VerifyBackup(dir)
+		if ok := err == nil && !HasFailures(results); ok != tc.allow {
+			t.Errorf("version=%s supplied digest=%t: allowed=%t", tc.version, tc.sum != "", ok)
+		}
 	}
 }

@@ -246,3 +246,13 @@ func TestRequestHashIsDeterministicAndSensitive(t *testing.T) {
 		t.Fatal("request hash did not change")
 	}
 }
+
+func TestExecutorReturnsErrorForPreviouslyFailedJob(t *testing.T) {
+	e, store, runtime := readyHarness(t)
+	failed := Result{Status: "failed", ErrorCode: "HEALTH_FAILED"}
+	store.reservation = Reservation{State: ReservationReplay, Result: &failed}
+	got, err := e.Execute(t.Context(), validRequest(t))
+	if err == nil || got.Status != "failed" || len(runtime.calls) != 0 {
+		t.Fatal(got, err, runtime.calls)
+	}
+}

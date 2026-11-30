@@ -177,3 +177,9 @@ Only after that drill should the container deployment become the persistent
 startup path. Update scheduled backups to the new data directory, test them
 again, and retain the native configuration for recovery. Do not remove native
 releases, previous images, or recovery copies during the migration.
+
+### Verify the selected backup before recovery
+
+`fleetdeck backup verify PROJECT BACKUP_ID` checks the recorded SHA-256 of each file in a version 2 backup, including PostgreSQL and MySQL dumps. It also decompresses archives to check their integrity. Version 1 dumps and volumes without a digest are labeled as gzip-only checks. Keep the manifest and backup under independently protected storage to establish their provenance.
+
+A full ID or unique prefix selects a backup across the project's entire history. If a prefix matches multiple IDs, use the full ID. During database recovery FleetDeck waits for the database service and queries the target database before it begins the import. Verify the application's records and writable files after recovery.

@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,6 +17,10 @@ import (
 )
 
 func TestIntegrationGeneratedComposeConfigs(t *testing.T) {
+	for key, value := range map[string]string{"DB_PASSWORD": "fixture", "DB_ROOT_PASSWORD": "fixture-root", "AUTH_SECRET": "fixture-auth", "ENCRYPTION_KEY": "fixture-key", "CALDIY_REPOSITORY": "fixture/calendar", "CALDIY_SHA256": strings.Repeat("a", 64)} {
+		t.Setenv(key, value)
+	}
+
 	if os.Getenv("FLEETDECK_INTEGRATION") != "true" {
 		t.Skip("set FLEETDECK_INTEGRATION=true")
 	}

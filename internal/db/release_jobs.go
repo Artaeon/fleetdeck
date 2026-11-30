@@ -52,6 +52,10 @@ func (db *DB) Reserve(
 		if err := json.Unmarshal([]byte(resultJSON.String), &result); err != nil {
 			return releasejob.Reservation{}, fmt.Errorf("decode stored release job result: %w", err)
 		}
+		if result.JobID != request.JobID || result.IdempotencyKey != request.IdempotencyKey ||
+			result.ReleaseID != request.ReleaseID || result.TargetID != request.Target.ID || result.Status != status {
+			return releasejob.Reservation{}, errors.New("stored release result does not match its reservation")
+		}
 		return releasejob.Reservation{State: releasejob.ReservationReplay, Result: &result}, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
@@ -132,8 +136,10 @@ func (db *DB) CompleteSuccess(
 
 	updated, err := tx.ExecContext(ctx,
 		`UPDATE release_jobs SET status = 'succeeded', result_json = ?, finished_at = ?
-		 WHERE idempotency_key = ? AND job_id = ? AND status = 'running'`,
+		 WHERE idempotency_key = ? AND job_id = ? AND release_id = ? AND target_id = ?
+		   AND manifest_digest = ? AND status = 'running'`,
 		string(resultJSON), result.FinishedAt, result.IdempotencyKey, result.JobID,
+		result.ReleaseID, result.TargetID, manifestDigest,
 	)
 	if err != nil {
 		return err
@@ -166,8 +172,8 @@ func (db *DB) CompleteFailure(ctx context.Context, result releasejob.Result) err
 	}
 	updated, err := db.conn.ExecContext(ctx,
 		`UPDATE release_jobs SET status = 'failed', result_json = ?, finished_at = ?
-		 WHERE idempotency_key = ? AND job_id = ? AND status = 'running'`,
-		string(resultJSON), result.FinishedAt, result.IdempotencyKey, result.JobID,
+		 WHERE idempotency_key = ? AND job_id = ? AND release_id = ? AND target_id = ? AND status = 'running'`,
+		string(resultJSON), result.FinishedAt, result.IdempotencyKey, result.JobID, result.ReleaseID, result.TargetID,
 	)
 	if err != nil {
 		return err
@@ -184,4 +190,35 @@ func requireOneUpdated(result sql.Result, operation string) error {
 		return fmt.Errorf("%s lost its compare-and-set race", operation)
 	}
 	return nil
+}
+
+// ReleaseJobStatus exposes the reservation and its durable completion without replaying work.
+type ReleaseJobStatus struct {
+	JobID     string             `json:"job_id"`
+	TargetID  string             `json:"target"`
+	ReleaseID string             `json:"requested_release_id"`
+	Manifest  string             `json:"manifest_digest"`
+	Status    string             `json:"status"`
+	Started   time.Time          `json:"started_at"`
+	Finished  *time.Time         `json:"finished_at,omitempty"`
+	Current   *string            `json:"current_release_id"`
+	Result    *releasejob.Result `json:"result,omitempty"`
+}
+
+func (db *DB) ReleaseJobStatus(ctx context.Context, jobID string) (ReleaseJobStatus, error) {
+	var s ReleaseJobStatus
+	var data sql.NullString
+	err := db.conn.QueryRowContext(ctx, `SELECT j.job_id,j.target_id,j.release_id,j.manifest_digest,j.status,j.started_at,j.finished_at,t.current_release_id,j.result_json
+ FROM release_jobs j LEFT JOIN release_targets t ON j.target_id=t.target_id WHERE j.job_id=?`, jobID).Scan(&s.JobID, &s.TargetID, &s.ReleaseID, &s.Manifest, &s.Status, &s.Started, &s.Finished, &s.Current, &data)
+	if err != nil {
+		return s, err
+	}
+	if data.Valid {
+		var r releasejob.Result
+		if err := json.Unmarshal([]byte(data.String), &r); err != nil {
+			return s, err
+		}
+		s.Result = &r
+	}
+	return s, nil
 }

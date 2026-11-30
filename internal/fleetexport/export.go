@@ -24,14 +24,11 @@ func Export(database *db.DB, node, version, commit, monitorPath, securityPath st
 	}
 	for _, p := range projects {
 		item := fleet.Project{Name: p.Name, RegistryStatus: p.Status}
-		backups, err := database.ListBackupRecords(p.ID, 1)
+		latest, err := database.LatestBackupTime(p.ID)
 		if err != nil {
 			return s, err
 		}
-		if len(backups) > 0 {
-			at := backups[0].CreatedAt
-			item.LastBackup = &at
-		}
+		item.LastBackup = latest
 		s.Projects = append(s.Projects, item)
 	}
 	if state, err := monitor.LoadState(monitorPath); monitorPath != "" && err == nil {
@@ -110,8 +107,15 @@ func summarizeSecurity(r securitywatch.Report, now time.Time) fleet.Security {
 				}
 			}
 		}
+		critical := 0
+		v.RuntimeCritical = &critical
 		for _, c := range r.Containers {
 			v.RuntimeFindings += len(c.Findings)
+			for _, f := range c.Findings {
+				if strings.EqualFold(f.Severity, "critical") {
+					critical++
+				}
+			}
 		}
 		if v.Critical+v.High+v.RuntimeFindings > 0 {
 			v.Status = "attention"

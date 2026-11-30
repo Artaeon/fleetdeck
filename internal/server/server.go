@@ -7,8 +7,9 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"github.com/fleetdeck/fleetdeck/internal/edge"
+
 	"log"
 	"net/http"
 	"os"
@@ -27,17 +28,20 @@ import (
 	"github.com/fleetdeck/fleetdeck/internal/fleet"
 	"github.com/fleetdeck/fleetdeck/internal/health"
 	"github.com/fleetdeck/fleetdeck/internal/project"
+	"github.com/fleetdeck/fleetdeck/internal/recovery"
+	"github.com/fleetdeck/fleetdeck/internal/releasejob"
 	"github.com/fleetdeck/fleetdeck/internal/templates"
 	"golang.org/x/time/rate"
 )
 
 // validProjectName matches valid project name path parameters.
-var validProjectName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*[a-z0-9]$`)
+var validProjectName = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$`)
 
 // validUUID matches UUID v4 format strings.
 var validUUID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
 type Server struct {
+	inventory     containerInventory
 	cfg           *config.Config
 	db            *db.DB
 	server        *http.Server
@@ -129,7 +133,7 @@ func securityHeaders(next http.Handler) http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")
 		w.Header().Set("Permissions-Policy", "geolocation=(), microphone=(), camera=()")
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
 		next.ServeHTTP(w, r)
 	})
 }
@@ -199,7 +203,12 @@ func New(cfg *config.Config, database *db.DB, addr string) *Server {
 	} else {
 
 		// API routes (require auth)
+		mux.HandleFunc("GET /api/access", s.requireAuth(func(w http.ResponseWriter, r *http.Request) {
+			_, scoped := s.scopedProjects(r)
+			writeJSON(w, map[string]bool{"project_scoped": scoped})
+		}))
 		mux.HandleFunc("GET /api/projects", s.requireAuth(s.handleListProjects))
+		mux.HandleFunc("POST /api/projects/{name}/staging-release", s.requireAuth(s.handleStagingRelease))
 		mux.HandleFunc("POST /api/projects", s.requireAuth(s.handleCreateProject))
 		mux.HandleFunc("GET /api/projects/{name}", s.requireAuth(s.handleGetProject))
 		mux.HandleFunc("DELETE /api/projects/{name}", s.requireAuth(s.handleDeleteProject))
@@ -220,6 +229,8 @@ func New(cfg *config.Config, database *db.DB, addr string) *Server {
 		mux.HandleFunc("GET /api/status", s.requireAuth(s.handleServerStatus))
 		mux.HandleFunc("GET /api/health", s.requireAuth(s.handleSystemHealth))
 		mux.HandleFunc("GET /api/monitor", s.requireAuth(s.handleMonitorStatus))
+		mux.HandleFunc("GET /api/monitor/incidents/{incident}", s.requireAuth(s.handleIncident))
+		mux.HandleFunc("POST /api/monitor/incidents/{incident}/record/{action}", s.requireAuth(s.handleIncident))
 		mux.HandleFunc("GET /api/audit", s.requireAuth(s.handleAuditLog))
 
 		// Environment management
@@ -336,7 +347,7 @@ func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 		if !s.cfg.Server.OIDC.Enabled && strings.HasPrefix(auth, "Bearer ") {
 			token := strings.TrimPrefix(auth, "Bearer ")
 			if subtle.ConstantTimeCompare([]byte(token), []byte(s.apiToken)) == 1 {
-				next(w, r)
+				s.authenticatedRequest(w, r, next, sessionEntry{})
 				return
 			}
 		}
@@ -348,7 +359,8 @@ func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 					writeError(w, http.StatusForbidden, "invalid browser request origin or transport")
 					return
 				}
-				next(w, r)
+				entry, _ := s.sessions.identity(cookie.Value, requestDevice(r))
+				s.authenticatedRequest(w, r, next, entry)
 				return
 			}
 		}
@@ -543,27 +555,35 @@ func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 // --- API Handlers ---
 
 type apiProject struct {
-	ID          string    `json:"id"`
-	Name        string    `json:"name"`
-	Domain      string    `json:"domain"`
-	GitHubRepo  string    `json:"github_repo,omitempty"`
-	LinuxUser   string    `json:"linux_user"`
-	ProjectPath string    `json:"project_path"`
-	Template    string    `json:"template"`
-	Status      string    `json:"status"`
-	Source      string    `json:"source"`
-	Containers  int       `json:"containers"`
-	CreatedAt   time.Time `json:"created_at"`
+	Recovery            *recovery.Result    `json:"recovery,omitempty"`
+	Permissions         map[string]bool     `json:"permissions,omitempty"`
+	LastRuntime         *db.RuntimeEvidence `json:"last_verified_runtime,omitempty"`
+	ReleaseTargets      map[string]string   `json:"release_targets,omitempty"`
+	LastBackup          *time.Time          `json:"last_backup,omitempty"`
+	ID                  string              `json:"id"`
+	Name                string              `json:"name"`
+	Domain              string              `json:"domain"`
+	GitHubRepo          string              `json:"github_repo,omitempty"`
+	LinuxUser           string              `json:"linux_user"`
+	ProjectPath         string              `json:"project_path"`
+	Template            string              `json:"template"`
+	Status              string              `json:"status"`
+	Source              string              `json:"source"`
+	ContainersKnown     bool                `json:"containers_known"`
+	ContainersCheckedAt time.Time           `json:"containers_checked_at"`
+	Containers          int                 `json:"containers"`
+	CreatedAt           time.Time           `json:"created_at"`
 }
 
 type apiBackup struct {
-	ID        string    `json:"id"`
-	Type      string    `json:"type"`
-	Trigger   string    `json:"trigger"`
-	Path      string    `json:"path"`
-	SizeBytes int64     `json:"size_bytes"`
-	Size      string    `json:"size_human"`
-	CreatedAt time.Time `json:"created_at"`
+	ApprovalRequired bool      `json:"approval_required,omitempty"`
+	ID               string    `json:"id"`
+	Type             string    `json:"type"`
+	Trigger          string    `json:"trigger"`
+	Path             string    `json:"path"`
+	SizeBytes        int64     `json:"size_bytes"`
+	Size             string    `json:"size_human"`
+	CreatedAt        time.Time `json:"created_at"`
 }
 
 type apiDeployment struct {
@@ -576,17 +596,19 @@ type apiDeployment struct {
 }
 
 type apiStatus struct {
-	CPUs       int    `json:"cpus"`
-	MemUsed    string `json:"mem_used"`
-	MemTotal   string `json:"mem_total"`
-	DiskUsed   string `json:"disk_used"`
-	DiskTotal  string `json:"disk_total"`
-	DiskPct    string `json:"disk_pct"`
-	Projects   int    `json:"projects"`
-	Running    int    `json:"running"`
-	Stopped    int    `json:"stopped"`
-	Containers int    `json:"containers"`
-	Traefik    string `json:"traefik"`
+	CPUs                int       `json:"cpus"`
+	MemUsed             string    `json:"mem_used"`
+	MemTotal            string    `json:"mem_total"`
+	DiskUsed            string    `json:"disk_used"`
+	DiskTotal           string    `json:"disk_total"`
+	DiskPct             string    `json:"disk_pct"`
+	Projects            int       `json:"projects"`
+	Running             int       `json:"running"`
+	Stopped             int       `json:"stopped"`
+	ContainersKnown     bool      `json:"containers_known"`
+	ContainersCheckedAt time.Time `json:"containers_checked_at"`
+	Containers          int       `json:"containers"`
+	Traefik             string    `json:"traefik"`
 }
 
 func (s *Server) handleListProjects(w http.ResponseWriter, r *http.Request) {
@@ -598,8 +620,13 @@ func (s *Server) handleListProjects(w http.ResponseWriter, r *http.Request) {
 	}
 
 	result := make([]apiProject, 0, len(projects))
+	snap := s.inventory.snapshot(r.Context())
+	groups, scoped := s.scopedProjects(r)
 	for _, p := range projects {
-		_, total := countContainers(p.ProjectPath)
+		if scoped && !s.hasProjectGrant(groups, p.Name, "") {
+			continue
+		}
+		total := snap.counts[p.ProjectPath]
 		result = append(result, apiProject{
 			ID:          p.ID,
 			Name:        p.Name,
@@ -610,8 +637,8 @@ func (s *Server) handleListProjects(w http.ResponseWriter, r *http.Request) {
 			Template:    p.Template,
 			Status:      p.Status,
 			Source:      p.Source,
-			Containers:  total,
-			CreatedAt:   p.CreatedAt,
+			Containers:  total, ContainersKnown: snap.known, ContainersCheckedAt: snap.checked,
+			CreatedAt: p.CreatedAt,
 		})
 	}
 
@@ -620,9 +647,10 @@ func (s *Server) handleListProjects(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Name     string `json:"name"`
-		Domain   string `json:"domain"`
-		Template string `json:"template"`
+		GitHubRepo string `json:"github_repo"`
+		Name       string `json:"name"`
+		Domain     string `json:"domain"`
+		Template   string `json:"template"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON body")
@@ -649,6 +677,14 @@ func (s *Server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !project.ValidDomain(req.Domain) || (req.GitHubRepo != "" && !project.ValidRepository(req.GitHubRepo)) {
+		writeError(w, http.StatusBadRequest, "invalid domain or GitHub owner/repository")
+		return
+	}
+	mu := s.projectMutex(req.Name)
+	mu.Lock()
+	defer mu.Unlock()
+
 	// Check for duplicate
 	if _, err := s.db.GetProject(req.Name); err == nil {
 		writeError(w, http.StatusConflict, fmt.Sprintf("project %q already exists", req.Name))
@@ -656,7 +692,7 @@ func (s *Server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 	}
 
 	projectPath := s.cfg.ProjectPath(req.Name)
-	linuxUser := project.LinuxUserName(req.Name)
+	// The dashboard owns scaffold files as its service account.
 
 	data := templates.TemplateData{
 		Name:            req.Name,
@@ -664,9 +700,31 @@ func (s *Server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 		PostgresVersion: s.cfg.Defaults.PostgresVersion,
 	}
 
+	if err := os.Mkdir(projectPath, 0750); err != nil {
+		if os.IsExist(err) {
+			writeError(w, http.StatusConflict, "project directory already exists")
+		} else {
+			writeError(w, http.StatusInternalServerError, "cannot reserve project directory")
+		}
+		return
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			if err := os.RemoveAll(projectPath); err != nil {
+				log.Printf("project setup cleanup: %v", err)
+			}
+		}
+	}()
+
 	// Scaffold the project directory
 	if err := project.ScaffoldProject(projectPath, tmpl, data); err != nil {
 		writeError(w, http.StatusInternalServerError, fmt.Sprintf("scaffolding project: %v", err))
+		return
+	}
+
+	if err := project.GenerateEnvFile(projectPath, tmpl, data); err != nil {
+		writeError(w, http.StatusInternalServerError, "cannot initialize project secrets")
 		return
 	}
 
@@ -674,33 +732,36 @@ func (s *Server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 	p := &db.Project{
 		Name:        req.Name,
 		Domain:      req.Domain,
-		LinuxUser:   linuxUser,
+		GitHubRepo:  req.GitHubRepo,
+		LinuxUser:   "",
 		ProjectPath: projectPath,
 		Template:    req.Template,
 		Status:      "created",
-		Source:      "created",
+		Source:      "dashboard",
 	}
 	if err := s.db.CreateProject(p); err != nil {
-		// Clean up scaffolded directory on DB failure
-		os.RemoveAll(projectPath)
+
 		writeError(w, http.StatusInternalServerError, fmt.Sprintf("saving to database: %v", err))
 		return
 	}
 
+	committed = true
 	audit.Log("project.create", req.Name, fmt.Sprintf("template=%s domain=%s via=api", req.Template, req.Domain), true)
 
-	_, total := countContainers(projectPath)
+	snap := s.inventory.snapshot(r.Context())
+	total := snap.counts[projectPath]
 	writeJSON(w, apiProject{
 		ID:          p.ID,
 		Name:        p.Name,
 		Domain:      p.Domain,
+		GitHubRepo:  p.GitHubRepo,
 		LinuxUser:   p.LinuxUser,
 		ProjectPath: p.ProjectPath,
 		Template:    p.Template,
 		Status:      p.Status,
 		Source:      p.Source,
-		Containers:  total,
-		CreatedAt:   p.CreatedAt,
+		Containers:  total, ContainersKnown: snap.known, ContainersCheckedAt: snap.checked,
+		CreatedAt: p.CreatedAt,
 	})
 }
 
@@ -711,28 +772,35 @@ func (s *Server) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	mu := s.projectMutex(name)
+	mu.Lock()
+	defer mu.Unlock()
+
 	p, err := s.db.GetProject(name)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "project not found")
 		return
 	}
 
-	keepData := r.URL.Query().Get("keep-data") == "true"
+	keepData := r.URL.Query().Get("keep-data") == "true" || !project.OwnsDirectory(p)
 
-	mu := s.projectMutex(name)
-	mu.Lock()
-	defer mu.Unlock()
-
-	// Stop containers
-	_ = project.ComposeDown(p.ProjectPath)
+	release, err := project.PrepareRemoval(s.db, p)
+	if err != nil {
+		writeError(w, http.StatusConflict, "cannot confirm stopped project; registration retained")
+		return
+	}
+	defer release()
 
 	// Remove data unless asked to keep it
 	if !keepData {
-		os.RemoveAll(p.ProjectPath)
+		if err := os.RemoveAll(p.ProjectPath); err != nil {
+			writeError(w, 500, "project data removal incomplete; retry deletion")
+			return
+		}
 	}
 
 	// Remove from database
-	if err := s.db.DeleteProject(name); err != nil {
+	if err := s.db.DeleteProjectIfID(name, p.ID); err != nil {
 		writeError(w, http.StatusInternalServerError, fmt.Sprintf("deleting from database: %v", err))
 		return
 	}
@@ -753,8 +821,54 @@ func (s *Server) handleGetProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	_, total := countContainers(p.ProjectPath)
+	snap := s.inventory.snapshot(r.Context())
+	total := snap.counts[p.ProjectPath]
+	runtimeEvidence, err := s.db.LastRuntimeEvidence(p.ID)
+	if err != nil {
+		writeError(w, 500, "cannot load runtime evidence")
+		return
+	}
+	releases := map[string]string{}
+	for id, t := range s.cfg.Release.Targets {
+		if t.Project == name {
+			cur, err := s.db.CurrentRelease(r.Context(), id)
+			if err != nil {
+				writeError(w, 500, "cannot load release state")
+				return
+			}
+			value := "no verified release"
+			if cur != nil {
+				value = *cur
+			}
+			releases[id+" ("+t.Environment+")"] = value
+		}
+	}
+	backups, err := s.db.ListBackupRecords(p.ID, 1)
+	if err != nil {
+		writeError(w, 500, "cannot load backup history")
+		return
+	}
+	var lastBackup *time.Time
+	if len(backups) > 0 {
+		lastBackup = &backups[0].CreatedAt
+	}
+	groups, scoped := s.scopedProjects(r)
+	permissions := map[string]bool{"manage": !scoped, "operate": !scoped || s.hasProjectGrant(groups, name, "production"), "restore": !scoped || s.hasProjectGrant(groups, name, "restore"), "staging": false}
+	for id, target := range s.cfg.Release.Targets {
+		if target.Project == name && (!scoped || s.hasProjectGrant(groups, name, "staging")) {
+			if _, err := releasejob.ReceiverPolicy(s.cfg, id); err == nil {
+				permissions["staging"] = true
+			}
+		}
+	}
+	var recoveryResult *recovery.Result
+	if _, ok := s.cfg.Recovery.Projects[name]; ok {
+		v := s.cfg.Recovery.Report(name, time.Now())
+		recoveryResult = &v
+	}
 	writeJSON(w, apiProject{
+		Recovery:    recoveryResult,
+		Permissions: permissions, LastRuntime: runtimeEvidence, ReleaseTargets: releases, LastBackup: lastBackup,
 		ID:          p.ID,
 		Name:        p.Name,
 		Domain:      p.Domain,
@@ -764,8 +878,8 @@ func (s *Server) handleGetProject(w http.ResponseWriter, r *http.Request) {
 		Template:    p.Template,
 		Status:      p.Status,
 		Source:      p.Source,
-		Containers:  total,
-		CreatedAt:   p.CreatedAt,
+		Containers:  total, ContainersKnown: snap.known, ContainersCheckedAt: snap.checked,
+		CreatedAt: p.CreatedAt,
 	})
 }
 
@@ -785,19 +899,10 @@ func (s *Server) handleStartProject(w http.ResponseWriter, r *http.Request) {
 	mu.Lock()
 	defer mu.Unlock()
 
-	if err := edge.Prepare(p.ProjectPath, "", edge.LocalRunner{Context: r.Context()}); err != nil {
-		log.Printf("edge preparation failed for %s: %v", name, err)
-		writeError(w, http.StatusInternalServerError, "failed to prepare project network")
+	if err := project.ComposeUp(p.ProjectPath); err != nil {
+		writeError(w, 500, "could not validate or start project")
 		return
 	}
-	cmd := exec.Command("docker", "compose", "up", "-d")
-	cmd.Dir = p.ProjectPath
-	if out, err := cmd.CombinedOutput(); err != nil {
-		log.Printf("compose up failed for project %s: %v\n%s", name, err, out)
-		writeError(w, http.StatusInternalServerError, "failed to start project")
-		return
-	}
-
 	s.db.UpdateProjectStatus(name, "running")
 	writeJSON(w, map[string]string{"status": "started"})
 }
@@ -929,7 +1034,7 @@ func (s *Server) handleListBackups(w http.ResponseWriter, r *http.Request) {
 
 	result := make([]apiBackup, 0, len(records))
 	for _, b := range records {
-		result = append(result, apiBackup{
+		result = append(result, apiBackup{ApprovalRequired: s.cfg.Backup.RestoreApproval != nil,
 			ID:        b.ID,
 			Type:      b.Type,
 			Trigger:   b.Trigger,
@@ -1010,7 +1115,11 @@ func (s *Server) handleRestoreBackup(w http.ResponseWriter, r *http.Request) {
 	mu.Lock()
 	defer mu.Unlock()
 
-	if err := backup.RestoreBackup(record.Path, p.ProjectPath, backup.RestoreOptions{}); err != nil {
+	if err := backup.RestoreRegistered(s.cfg, s.db, p, record, backup.RestoreOptions{}, r.Header.Get("X-FleetDeck-Restore-Approval"), ""); err != nil {
+		if errors.Is(err, backup.ErrRestoreApproval) {
+			writeError(w, http.StatusForbidden, backup.ErrRestoreApproval.Error())
+			return
+		}
 		writeError(w, http.StatusInternalServerError, fmt.Sprintf("restore failed: %v", err))
 		return
 	}
@@ -1096,14 +1205,19 @@ func (s *Server) handleListDeployments(w http.ResponseWriter, r *http.Request) {
 	}
 
 	result := make([]apiDeployment, 0, len(deployments))
+	_, scoped := s.scopedProjects(r)
 	for _, d := range deployments {
+		deploymentLog := d.Log
+		if scoped {
+			deploymentLog = ""
+		}
 		result = append(result, apiDeployment{
 			ID:         d.ID,
 			CommitSHA:  d.CommitSHA,
 			Status:     d.Status,
 			StartedAt:  d.StartedAt,
 			FinishedAt: d.FinishedAt,
-			Log:        d.Log,
+			Log:        deploymentLog,
 		})
 	}
 
@@ -1143,6 +1257,9 @@ func (s *Server) handleServerStatus(w http.ResponseWriter, r *http.Request) {
 
 	// Projects
 	projects, _ := s.db.ListProjects()
+	snap := s.inventory.snapshot(r.Context())
+	status.ContainersKnown = snap.known
+	status.ContainersCheckedAt = snap.checked
 	status.Projects = len(projects)
 	for _, p := range projects {
 		switch p.Status {
@@ -1151,15 +1268,15 @@ func (s *Server) handleServerStatus(w http.ResponseWriter, r *http.Request) {
 		case "stopped":
 			status.Stopped++
 		}
-		_, total := countContainers(p.ProjectPath)
-		status.Containers += total
+		status.Containers += snap.counts[p.ProjectPath]
 	}
 
-	// Traefik
-	if out, err := exec.Command("docker", "ps", "--filter", "name=traefik", "--format", "{{.Status}}").Output(); err == nil && len(strings.TrimSpace(string(out))) > 0 {
-		status.Traefik = "running"
-	} else {
+	status.Traefik = "unknown"
+	if snap.known {
 		status.Traefik = "stopped"
+		if snap.proxy {
+			status.Traefik = "running"
+		}
 	}
 
 	writeJSON(w, status)

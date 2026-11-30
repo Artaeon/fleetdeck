@@ -12,6 +12,8 @@ own Linux servers. Set up a host, link a project on your workstation, and deploy
 through SSH with server-side backups and preserved secrets. A per-server admin
 panel brings projects, deployment jobs and monitoring into the browser.
 
+On this development branch, operators can require a signed recovery rehearsal before a production migration, require two enrolled security-key holders to authorize a native restore, and follow an incident from its first failed probe to recovery. The same deployment has a reporting path: scheduled PDFs show when each host was observed, which checks need attention and where evidence is missing. A private Telegram reader can answer questions about those reports with read-only access to aggregate counts. Check the release notes for availability in packaged versions. [Recovery rehearsals](docs/RELEASE_JOBS.md#require-a-recovery-rehearsal-before-production) · [Restore approvals](docs/RELEASE_SECURITY.md#two-person-authorization-for-native-backup-restores) · [Report example and setup](docs/SECURITY_REPORTS.md#telegram-pdfs-and-pins)
+
 **[Get started](INSTALL.md) · [Project deployment](docs/PROJECT_DEPLOY.md) ·
 [Security model](docs/SERVER_SECURITY.md) · [Website](https://artaeon.github.io/fleetdeck/)**
 
@@ -49,9 +51,9 @@ before directing production traffic. See [the full workflow](docs/PROJECT_DEPLOY
 | Recovery | Configuration, supported database dumps, volume archives, integrity verification, restore commands and immutable release jobs. Offsite delivery and restore drills need configuration. |
 | Admin panel | Per-server project view, bounded release jobs, monitoring view and server inventory. Authelia OIDC, required factors/admin group and optional device certificates. |
 | Central overview | Opt-in workstation-only HTTPS panel with required device certificate + WebAuthn login, per-server summary/detail grants, and separate read-only mTLS observers. [Enrollment and limits](docs/FLEET_OVERVIEW.md). |
-| Monitoring | HTTP/service checks, Prometheus metrics, challenge-aware HTTP results, Telegram/email alerts and durable SSH/activity event relay. |
+| Monitoring | HTTP and application readiness checks, Prometheus metrics, challenge-aware probes and incident timelines. Telegram cards show severity and the observed SSH authentication steps. [Notification guide](docs/NOTIFICATIONS.md). |
 | Security watcher | Scheduled release/package checks, Trivy scans of running image IDs and runtime-setting findings. Changed alerts only; incomplete checks stay unknown. |
-| Security reports | Optional periodic summaries of explicitly supplied private watcher states, with bounded trends, prioritized findings and explicit coverage gaps. No automatic cross-server access or updates. |
+| Security reports | Daily, weekly and monthly reports from enrolled watchers or observers. PDFs include dated coverage, each host’s longest measurement gap and follow-up actions. Optional Telegram delivery tracks the upload and pin separately. [Report guide](docs/SECURITY_REPORTS.md). |
 | Workstation setup | Named servers, last observed server version/commit, SSH agent support and interactive SSH TOTP for enrolled hosts. |
 
 FleetDeck uses established tools: **Docker Compose, Traefik, Authelia, Trivy,
@@ -106,6 +108,8 @@ application dependencies still need their own checks.
 
 ## Recovery before confidence
 
+Set a recovery time, recovery point, owner and business check per project. The project overview and optional calendar report show the most recent measured drill. The weekly two-host exercise restores an Easy!Appointments booking and a Uptime Kuma status page with its uploaded PNG, then checks detection of missing data. [Configure application recovery objectives](docs/RECOVERY_OBJECTIVES.md).
+
 Protected source updates verify a server-side snapshot before replacing files.
 Stateful writers stop during backup/build, so this path has a maintenance window.
 Existing `.env`, referenced private files and persistent data are preserved.
@@ -121,7 +125,7 @@ Multiple named servers are supported. **Automatic HA clustering, replicated
 databases, coordinated failover and a complete cross-server control plane are
 not yet implemented.** A [local central overview](docs/FLEET_OVERVIEW.md) can group
 explicitly enrolled servers without exposing a public management panel. It has
-no cross-server write actions. See [management groups versus HA](docs/CLUSTERS.md).
+no cross-server write actions. See [management groups versus HA](docs/CLUSTERS.md) and the [two-host application recovery drill](docs/CLUSTERS.md#rehearse-recovery-on-a-prepared-second-host).
 
 ## Documentation
 
@@ -134,6 +138,7 @@ no cross-server write actions. See [management groups versus HA](docs/CLUSTERS.m
 | [Protected project deployment](docs/PROJECT_DEPLOY.md) | [Authelia and passkeys](docs/AUTHELIA.md) |
 | [Application coverage](docs/APPLICATION_COVERAGE.md) | [Admin access](docs/ADMIN_ACCESS.md) |
 | [Notifications and monitoring](docs/NOTIFICATIONS.md) | [Update / vulnerability watcher](docs/SECURITY_WATCHER.md) |
+| [Daily, weekly and monthly reports](docs/SECURITY_REPORTS.md) | [Two-person restore approval](docs/RELEASE_SECURITY.md#two-person-authorization-for-native-backup-restores) |
 | [SMTP configuration](docs/SMTP.md) | [Migration and restore runbook](docs/EXISTING_SERVER_MIGRATION.md) |
 | [Cloudflare origins](docs/CLOUDFLARE.md) | [Release jobs](docs/RELEASE_JOBS.md) |
 | [GitHub Actions and gated staging](docs/GITHUB_STAGING.md) | [Private project targets](docs/PROJECT_DEPLOY.md) |

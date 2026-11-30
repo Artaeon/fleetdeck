@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/fleetdeck/fleetdeck/internal/recovery"
 	"github.com/fleetdeck/fleetdeck/internal/securitywatch"
 )
 
@@ -16,26 +17,28 @@ var identifier = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 
 type Input struct{ Label, Path string }
 type Node struct {
-	Label          string            `json:"label"`
-	Status         string            `json:"status"`
-	CheckedAt      time.Time         `json:"checked_at"`
-	Critical       int               `json:"critical"`
-	Warnings       int               `json:"warnings"`
-	Unknown        int               `json:"unknown"`
-	RebootRequired bool              `json:"reboot_required"`
-	Actions        []string          `json:"actions"`
-	Source         string            `json:"source,omitempty"`
-	Version        string            `json:"observed_fleetdeck_version,omitempty"`
-	Controls       []ControlEvidence `json:"controls,omitempty"`
-	history        []securitywatch.Observation
-	evidence       string
-	Previous       *securitywatch.Observation `json:"previous_observation,omitempty"`
+	Label               string            `json:"label"`
+	Status              string            `json:"status"`
+	CheckedAt           time.Time         `json:"checked_at"`
+	Critical            int               `json:"critical"`
+	Warnings            int               `json:"warnings"`
+	Unknown             int               `json:"unknown"`
+	UnclassifiedRuntime int               `json:"unclassified_runtime,omitempty"`
+	RebootRequired      bool              `json:"reboot_required"`
+	Actions             []string          `json:"actions"`
+	Source              string            `json:"source,omitempty"`
+	Version             string            `json:"observed_fleetdeck_version,omitempty"`
+	Controls            []ControlEvidence `json:"controls,omitempty"`
+	history             []securitywatch.Observation
+	evidence            string
+	Previous            *securitywatch.Observation `json:"previous_observation,omitempty"`
 }
 type Report struct {
-	Schema      int       `json:"schema"`
-	GeneratedAt time.Time `json:"generated_at"`
-	Nodes       []Node    `json:"nodes"`
-	NotCovered  []string  `json:"not_covered"`
+	Recovery    []recovery.Result `json:"application_recovery,omitempty"`
+	Schema      int               `json:"schema"`
+	GeneratedAt time.Time         `json:"generated_at"`
+	Nodes       []Node            `json:"nodes"`
+	NotCovered  []string          `json:"not_covered"`
 }
 
 func Inputs(values []string) ([]Input, error) {
@@ -310,9 +313,20 @@ func (r Report) Text(language string, compact bool) string {
 		}
 		fmt.Fprintln(&b, words(de, "Hosting provider integrity remains unverified.", "Die Integrität des Hostinganbieters bleibt ungeprüft."))
 	} else if de {
-		fmt.Fprintln(&b, "\nNicht erfasst: SSH/MFA, externe Erreichbarkeit, Offsite-Sicherung/Wiederherstellung, Integrität des Hosters. Weniger Befunde allein belegen keine Behebung. Es wurde nichts aktualisiert.")
+		fmt.Fprintln(&b, "\nNicht erfasst auf Hostebene: SSH/MFA, externe Erreichbarkeit, Offsite-Sicherung/Wiederherstellung, Integrität des Hosters. Weniger Befunde allein belegen keine Behebung. Es wurde nichts aktualisiert.")
 	} else {
-		fmt.Fprintln(&b, "\nNot covered: SSH/MFA, external reachability, offsite backup/restore, provider integrity. Fewer findings alone do not prove remediation. No updates were installed.")
+		fmt.Fprintln(&b, "\nNot covered: host-wide SSH/MFA, external reachability, offsite backup/restore, provider integrity. Fewer findings alone do not prove remediation. No updates were installed.")
+	}
+	if len(r.Recovery) > 0 {
+		fmt.Fprintln(&b, recoverySummary(r.Recovery, de))
+		if !compact {
+			for _, v := range r.Recovery {
+				fmt.Fprintln(&b, v.Project+" · "+v.Objective.Owner+" · "+v.Objective.Probe+" · "+v.Status+" · "+recoveryTimings(v, de))
+				if v.Checked > 0 {
+					fmt.Fprintf(&b, words(de, "Measured %s · missing records/uploads %d/%d · changed %d · later acknowledgements missing %d\n", "Gemessen %s · fehlende Einträge/Uploads %d/%d · verändert %d · spätere Einträge fehlen %d\n"), time.UnixMilli(v.Checked).UTC().Format(time.RFC3339), v.MissingRecords, v.MissingUploads, v.Changed, v.MissingLater)
+				}
+			}
+		}
 	}
 	return b.String()
 }
@@ -324,6 +338,7 @@ func actionText(code string, de bool) string {
 		}
 	}
 	values := map[string][2]string{
+		"unclassified_runtime":       {"Runtime finding severity is unavailable on this source.", "Schweregrad der Laufzeitbefunde auf dieser Quelle unbekannt."},
 		"review_observer_scope":      {"Check package and runtime details in the private host report.", "Paketstand und Laufzeitdetails im privaten Hostbericht prüfen."},
 		"review_observer_findings":   {"Review the image and runtime findings on this host.", "Image- und Laufzeitbefunde auf diesem Host prüfen."},
 		"restore_observation":        {"Restore the missing or incomplete check.", "Fehlende oder unvollständige Prüfung wiederherstellen."},

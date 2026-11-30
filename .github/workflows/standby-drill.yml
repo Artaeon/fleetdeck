@@ -1,0 +1,191 @@
+name: Two-host recovery drill
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 3 * * 2'
+  pull_request:
+    paths:
+      - 'internal/backup/**'
+      - 'internal/db/backups.go'
+      - 'internal/releasejob/**'
+      - 'internal/config/rehearsal.go'
+      - 'cmd/release_rehearse.go'
+      - 'cmd/backup*.go'
+      - 'cmd/recovery.go'
+      - 'internal/config/config.go'
+      - 'internal/recovery/**'
+      - 'internal/templates/catalog/uptime-kuma.yaml'
+      - 'internal/templates/catalog/easyappointments.yaml'
+      - 'tests/integration/standby/**'
+      - '.github/workflows/standby-drill.yml'
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: standby-drill-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  primary:
+    name: Primary VM and simulated outage
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - name: Prepare the primary
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y age
+          mkdir -m 700 "$RUNNER_TEMP/exchange"
+          go build -o "$RUNNER_TEMP/fleetdeck" .
+          bash tests/integration/standby/calendar.sh prepare
+      - name: Receive the standby public key
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tests/integration/standby/receive.sh recipient
+      - run: bash tests/integration/standby/calendar.sh snapshot
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: drill-snapshot-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/snapshot.age
+          retention-days: 1
+          if-no-files-found: error
+      - name: Wait for verified standby
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tests/integration/standby/receive.sh ready
+      - run: bash tests/integration/standby/calendar.sh fence
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: drill-outage-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/outage.json
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Start the release gate against the fresh backup
+        run: |
+          sudo install -D -m 0755 tests/integration/standby/rehearsal-transport.sh /etc/fleetdeck-drill/fleetdeck-drill-transport
+          go test -c ./internal/releasejob -o "$RUNNER_TEMP/test-gate"
+          (cd internal/releasejob && FLEETDECK_HOSTED_REHEARSAL=1 "$RUNNER_TEMP/test-gate" -test.run '^TestHostedCalendarRehearsal$' -test.v) > "$RUNNER_TEMP/gate.log" 2>&1 < /dev/null &
+          for _ in {1..30}; do
+            if [[ -s "$RUNNER_TEMP/request.json" ]]; then exit 0; fi
+            sleep 1
+          done
+          cat "$RUNNER_TEMP/gate.log"
+          exit 1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: drill-request-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/request.json
+          retention-days: 1
+          if-no-files-found: error
+      - name: Verify the independent worker's receipt at the production gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bash tests/integration/standby/receive.sh receipt
+          for _ in {1..15}; do
+            if [[ -s "$RUNNER_TEMP/rehearsal-result.json" ]]; then
+              cat "$RUNNER_TEMP/rehearsal-result.json" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            sleep 1
+          done
+          cat "$RUNNER_TEMP/gate.log"
+          exit 1
+
+  standby:
+    name: Standby VM read and write recovery
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Create an ephemeral recipient on the standby
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y age
+          mkdir -m 700 "$RUNNER_TEMP/exchange"
+          sudo install -d -m 0700 /etc/fleetdeck-rehearsal
+          sudo ssh-keygen -q -t ed25519 -N '' -f /etc/fleetdeck-rehearsal/worker
+          sudo install -m 0644 /etc/fleetdeck-rehearsal/worker.pub "$RUNNER_TEMP/worker.pub"
+          age-keygen -o "$RUNNER_TEMP/standby.key"
+          age-keygen -y "$RUNNER_TEMP/standby.key" > "$RUNNER_TEMP/recipient.txt"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: drill-recipient-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/recipient.txt
+            ${{ runner.temp }}/worker.pub
+          retention-days: 1
+          if-no-files-found: error
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - name: Prepare the standby and pre-pull images
+        run: |
+          go build -o "$RUNNER_TEMP/fleetdeck" .
+          bash tests/integration/standby/calendar.sh prepare
+      - name: Receive the encrypted backup
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tests/integration/standby/receive.sh snapshot
+      - name: Decrypt and verify the native backup
+        run: |
+          umask 077
+          mkdir "$RUNNER_TEMP/incoming"
+          age --decrypt -i "$RUNNER_TEMP/standby.key" "$RUNNER_TEMP/exchange/snapshot.age" > "$RUNNER_TEMP/incoming.tar"
+          python3 - "$RUNNER_TEMP" <<'PY'
+          import pathlib, sys, tarfile
+          root = pathlib.Path(sys.argv[1])
+          with tarfile.open(root / 'incoming.tar', 'r:') as archive:
+              for entry in archive:
+                  if not (entry.isfile() or entry.isdir()):
+                      raise ValueError("unexpected archive member")
+                  archive.extract(entry, root / 'incoming', filter='data')
+          PY
+          bash tests/integration/standby/calendar.sh stage
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: drill-ready-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ready.json
+          retention-days: 1
+          if-no-files-found: error
+      - name: Await confirmed primary outage
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tests/integration/standby/receive.sh outage
+      - name: Restore and time application reads and writes
+        run: |
+          bash tests/integration/standby/calendar.sh recover
+          jq -r '"Easy!Appointments handoff: \(.handoff_ms) ms · restore to read: \(.restore_to_read_ms) ms"' "$RUNNER_TEMP/drill-result.json" >> "$GITHUB_STEP_SUMMARY"
+          for result in "$RUNNER_TEMP/"{calendar-pilot,status-pilot}-*.json; do
+            echo "#### $(basename "$result" .json)" >> "$GITHUB_STEP_SUMMARY"
+            jq -r '"Outcome: **\(.status)** · read \(.read_after_outage_ms) ms · verified write \(.write_verified_after_outage_ms) ms · checkpoint age \(.recovery_point_age_ms) ms · missing records/uploads before checkpoint \(.missing_records_before_point)/\(.missing_uploads_before_point) · later acknowledgements missing \(.acknowledged_missing_after_point)"' "$result" >> "$GITHUB_STEP_SUMMARY"
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: recovery-assessments-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/calendar-pilot-*.json
+            ${{ runner.temp }}/status-pilot-*.json
+          retention-days: 14
+
+      - name: Run the isolated restore, candidate and rollback compatibility checks
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bash tests/integration/standby/receive.sh request
+          sudo install -D -m 0755 tests/integration/standby/calendar.sh /etc/fleetdeck-rehearsal/fleetdeck-calendar-drill
+          sudo install -m 0600 tests/integration/standby/migration.php /etc/fleetdeck-rehearsal/migration.php
+          worker(){ sudo env RUNNER_ENVIRONMENT=github-hosted RUNNER_TEMP="$RUNNER_TEMP" "$RUNNER_TEMP/fleetdeck" --config "$RUNNER_TEMP/drill/config.toml" release rehearse "$@"; }
+          worker \
+            --target target-example --project calendar-pilot --adapter /etc/fleetdeck-rehearsal/fleetdeck-calendar-drill \
+            --signing-key /etc/fleetdeck-rehearsal/worker < "$RUNNER_TEMP/exchange/request.json" > "$RUNNER_TEMP/receipt.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: drill-receipt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/receipt.json
+          retention-days: 1
+          if-no-files-found: error

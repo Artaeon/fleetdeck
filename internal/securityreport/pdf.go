@@ -70,11 +70,18 @@ func encodePDF(pages []*pdfPage) []byte {
 
 // WeeklyPDF separates the latest risk picture from dated historical evidence.
 func (r Report) WeeklyPDF(s Schedule, language string) ([]byte, error) {
+	if s.Edition != "weekly" {
+		return nil, fmt.Errorf("weekly edition required")
+	}
+	return r.CalendarPDF(s, language)
+}
+
+func (r Report) CalendarPDF(s Schedule, language string) ([]byte, error) {
 	if err := s.Validate(); err != nil {
 		return nil, err
 	}
-	if s.Edition != "weekly" || (language != "en" && language != "de") || len(r.Nodes) == 0 || len(r.Nodes) > 64 || r.GeneratedAt.IsZero() {
-		return nil, fmt.Errorf("weekly PDF requires a dated, bounded weekly report")
+	if (language != "en" && language != "de") || len(r.Nodes) == 0 || len(r.Nodes) > 64 || r.GeneratedAt.IsZero() {
+		return nil, fmt.Errorf("calendar PDF requires a dated, bounded report")
 	}
 	de := language == "de"
 	tr := func(en, german string) string { return words(de, en, german) }
@@ -92,7 +99,11 @@ func (r Report) WeeklyPDF(s Schedule, language string) ([]byte, error) {
 		p.rule(137)
 		return p
 	}
-	p := newPage(tr("Weekly security review", "Wöchentlicher Sicherheitsbericht"))
+	title := briefingTitle(s.Edition, de)
+	if s.Edition == "daily" {
+		title = tr("Daily security report", "Täglicher Sicherheitsbericht")
+	}
+	p := newPage(title)
 	scanned, critical, warnings, incomplete := r.currentCounts()
 	criticalText, warningText := fmt.Sprint(critical), fmt.Sprint(warnings)
 	if scanned == 0 {
@@ -141,14 +152,25 @@ func (r Report) WeeklyPDF(s Schedule, language string) ([]byte, error) {
 		p.text(42, y, 10, false, ink, tr("No current findings in the observed scope.", "Aktuell keine Befunde in den erfassten Prüfungen."))
 	}
 	p.rule(464)
-	p.text(42, 493, 15, true, ink, tr("Evidence over seven days", "Nachweise für sieben Tage"))
-	p.text(42, 514, 10, false, muted, fmt.Sprintf(tr("%d of %d possible host-days have an observation.", "Für %d von %d möglichen Host-Tagen liegt eine Beobachtung vor."), seen, 7*len(r.Nodes)))
+	p.text(42, 493, 15, true, ink, tr("Evidence in the reporting period", "Nachweise im Berichtszeitraum"))
+	p.text(42, 514, 10, false, muted, fmt.Sprintf(tr("%d of %d possible host-days have an observation.", "Für %d von %d möglichen Host-Tagen liegt eine Beobachtung vor."), seen, len(period.days)*len(r.Nodes)))
+	p.text(42, 529, 9, false, muted, period.coverage.text(de))
 	tableX := []int{42, 180, 288, 385, 476}
-	for i, v := range []string{tr("Day", "Datum"), tr("Hosts seen", "Hosts erfasst"), tr("Critical", "Kritisch"), tr("Warnings", "Hinweise"), tr("Incomplete", "Ungeklärt")} {
-		p.text(tableX[i], 548, 9, true, teal, v)
+	tableHeader := func(top int) {
+		for i, v := range []string{tr("Day", "Datum"), tr("Hosts seen", "Hosts erfasst"), tr("Critical", "Kritisch"), tr("Warnings", "Hinweise"), tr("Incomplete", "Ungeklärt")} {
+			p.text(tableX[i], top, 9, true, teal, v)
+		}
 	}
-	for i, d := range period.days {
-		y := 569 + i*24
+	tableHeader(548)
+	rowY, spacing := 569, 24
+	for _, d := range period.days {
+		if rowY > 733 {
+			p = newPage(tr("Daily observations", "Tagesnachweise"))
+			tableHeader(169)
+			rowY, spacing = 193, 23
+		}
+		y := rowY
+		rowY += spacing
 		p.rule(y + 7)
 		vals := []string{d.date.Format(time.DateOnly), fmt.Sprintf("%d / %d", d.observed, len(r.Nodes)), "–", "–", "–"}
 		if d.observed > 0 {
@@ -177,7 +199,7 @@ func (r Report) WeeklyPDF(s Schedule, language string) ([]byte, error) {
 				}
 			}
 			status := map[string]string{"checked": tr("checked", "geprüft"), "unknown": tr("unknown", "ungeklärt"), "attention": tr("attention", "Handlungsbedarf")}[n.Status]
-			p.text(42, y+17, 10, false, muted, fmt.Sprintf("%s  ·  %s  ·  %d / 7 %s", at, status, period.byHost[n.Label], tr("days", "Tage")))
+			p.text(42, y+17, 10, false, muted, fmt.Sprintf("%s  ·  %s  ·  %d / %d %s", at, status, period.byHost[n.Label], len(period.days), tr("days", "Tage")))
 			line := fmt.Sprintf(tr("%d critical  ·  %d findings / updates  ·  %d incomplete", "%d kritisch  ·  %d Hinweise / Updates  ·  %d ungeklärt"), n.Critical, n.Warnings, n.Unknown)
 			if n.evidence == "" {
 				line = fmt.Sprintf(tr("Scan findings unavailable  ·  %d incomplete checks", "Scanbefunde offen  ·  %d ungeklärte Prüfungen"), n.Unknown)
@@ -189,7 +211,12 @@ func (r Report) WeeklyPDF(s Schedule, language string) ([]byte, error) {
 				line += "  ·  " + tr("observer totals", "Beobachtersummen")
 			}
 			p.text(42, y+33, 10, false, ink, line)
-			p.rule(y + 43)
+			gapLabel := tr("Daily observations present throughout the period.", "An allen Tagen liegt eine Messung vor.")
+			if gap, ok := period.gaps[n.Label]; ok {
+				gapLabel = fmt.Sprintf(tr("Longest observation gap: %s to %s (%d days).", "Längste Messlücke: %s bis %s (%d Tage)."), gap.First, gap.Last, gap.Days)
+			}
+			p.text(42, y+48, 9, false, muted, gapLabel)
+			p.rule(y + 55)
 			y += 68
 		}
 	}
@@ -202,7 +229,7 @@ func (r Report) WeeklyPDF(s Schedule, language string) ([]byte, error) {
 	p.text(42, 284, 15, true, ink, tr("Additional controls", "Weitere Kontrollen"))
 	p.text(42, 308, 10, false, muted, tr("An unverified control requires separate evidence.", "Für ungeprüfte Kontrollen ist ein eigener Nachweis erforderlich."))
 	if len(r.Nodes[0].Controls) == 0 {
-		for i, v := range []string{tr("SSH access and multifactor authentication", "SSH-Zugänge und Mehrfaktoranmeldung"), tr("External reachability and firewall rules", "Externe Erreichbarkeit und Firewallregeln"), tr("Offsite backups and successful restoration", "Externe Sicherung und erfolgreiche Wiederherstellung"), tr("Hosting provider integrity", "Integrität des Hostinganbieters")} {
+		for i, v := range []string{tr("SSH access and multifactor authentication", "SSH-Zugänge und Mehrfaktoranmeldung"), tr("External reachability and firewall rules", "Externe Erreichbarkeit und Firewallregeln"), tr("Host-wide offsite backups and restoration", "Hostweite externe Sicherung und Wiederherstellung"), tr("Hosting provider integrity", "Integrität des Hostinganbieters")} {
 			y := 348 + i*41
 			p.text(42, y, 11, false, ink, v)
 			p.text(456, y, 10, true, muted, tr("Unverified", "Ungeprüft"))
@@ -257,6 +284,23 @@ func (r Report) WeeklyPDF(s Schedule, language string) ([]byte, error) {
 				rows++
 			}
 		}
+	}
+	for i, v := range r.Recovery {
+		if i%7 == 0 {
+			p = newPage(tr("Application recovery", "Anwendungswiederherstellung"))
+		}
+		y := 167 + (i%7)*86
+		p.text(42, y, 10, true, ink, v.Project+"   /   "+v.Status)
+		p.text(42, y+16, 9, false, ink, recoveryTimings(v, de))
+		stamp := tr("No measurement", "Keine Messung")
+		if v.Checked > 0 {
+			stamp = time.UnixMilli(v.Checked).In(s.Location).Format("2006-01-02 15:04 MST")
+		}
+		p.text(42, y+31, 9, false, muted, stamp+"   /   "+v.Objective.Owner+"   /   "+v.Objective.Probe)
+		if v.Checked > 0 {
+			p.text(42, y+46, 9, false, muted, fmt.Sprintf(tr("Missing records / uploads: %d / %d. Changed: %d. Later receipts missing: %d.", "Fehlende Einträge / Uploads: %d / %d. Verändert: %d. Spätere Einträge fehlen: %d."), v.MissingRecords, v.MissingUploads, v.Changed, v.MissingLater))
+		}
+		p.rule(y + 62)
 	}
 	for i, p := range pages {
 		p.rule(797)

@@ -1,21 +1,13 @@
 package backup
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 )
 
-// AddSourceFiles adds previous versions of files about to be replaced to an
-// existing snapshot, using the same traversal checks and checksums as configs.
-// Call before VerifyBackup and before changing the project. Missing paths are
-// new source files and have no previous content to snapshot.
-func AddSourceFiles(projectPath, backupPath string, names []string) error {
-	manifest, err := ReadManifest(backupPath)
-	if err != nil {
-		return err
-	}
+// Capture previous versions of replaced files before publishing the manifest.
+func addSourceFiles(projectPath, backupPath string, names []string, manifest *Manifest) error {
 	root, err := os.OpenRoot(projectPath)
 	if err != nil {
 		return err
@@ -52,24 +44,5 @@ func AddSourceFiles(projectPath, backupPath string, names []string) error {
 		manifest.Components = append(manifest.Components, ComponentInfo{Type: "config", Name: name, Path: dest, SizeBytes: size, Checksum: checksum})
 		seen[name] = true
 	}
-	data, err := json.MarshalIndent(manifest, "", "  ")
-	if err != nil {
-		return err
-	}
-	temp, err := os.CreateTemp(backupPath, ".source-manifest-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(temp.Name())
-	if _, err = temp.Write(data); err == nil {
-		err = temp.Sync()
-	}
-	closeErr := temp.Close()
-	if err != nil {
-		return err
-	}
-	if closeErr != nil {
-		return closeErr
-	}
-	return os.Rename(temp.Name(), filepath.Join(backupPath, "manifest.json"))
+	return nil
 }
