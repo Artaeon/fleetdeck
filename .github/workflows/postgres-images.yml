@@ -90,7 +90,7 @@ jobs:
           digest="${ref##*@}"
           [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
           echo "IMAGE_REF=${ref}" >> "$GITHUB_ENV"
-      - uses: sigstore/cosign-installer@ba7bc0a3fef59531c69a25acd34668d6d3fe6f22 # v4.1.0
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       - name: Sign image and SBOM; verify workflow identity
         run: |
           set -euo pipefail
