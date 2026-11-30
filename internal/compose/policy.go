@@ -13,7 +13,23 @@ import (
 	"time"
 )
 
+type fileRef struct {
+	File string
+}
+
+type BuildModel struct {
+	AdditionalContexts json.RawMessage `json:"additional_contexts"`
+	Entitlements       []string        `json:"entitlements"`
+	Privileged         bool            `json:"privileged"`
+	Network            string          `json:"network"`
+	Context            string          `json:"context"`
+	Dockerfile         string          `json:"dockerfile"`
+}
+
 type ServiceModel struct {
+	UseAPISocket bool     `json:"use_api_socket"`
+	VolumesFrom  []string `json:"volumes_from"`
+
 	Image       string `json:"image"`
 	User        string `json:"user"`
 	ReadOnly    bool   `json:"read_only"`
@@ -27,11 +43,8 @@ type ServiceModel struct {
 		Published string
 		Protocol  string
 	} `json:"ports"`
-	Labels map[string]string `json:"labels"`
-	Build  *struct {
-		Context    string `json:"context"`
-		Dockerfile string `json:"dockerfile"`
-	} `json:"build"`
+	Labels  map[string]string `json:"labels"`
+	Build   *BuildModel       `json:"build"`
 	Volumes []struct {
 		Type     string `json:"type"`
 		Source   string `json:"source"`
@@ -46,6 +59,8 @@ type ServiceModel struct {
 	SecurityOpt []string          `json:"security_opt"`
 }
 type Model struct {
+	Secrets map[string]fileRef
+	Configs map[string]fileRef
 	Volumes map[string]struct {
 		DriverOpts map[string]string `json:"driver_opts"`
 	} `json:"volumes"`
@@ -67,8 +82,12 @@ func projectPath(stage, path string, allowRoot bool) bool {
 	for current := path; ; current = filepath.Dir(current) {
 		resolved, err := filepath.EvalSymlinks(current)
 		if err == nil {
-			rel, err = filepath.Rel(root, resolved)
-			return err == nil && filepath.IsLocal(rel)
+			suffix, err := filepath.Rel(current, path)
+			if err != nil {
+				return false
+			}
+			rel, err = filepath.Rel(root, filepath.Join(resolved, suffix))
+			return err == nil && filepath.IsLocal(rel) && (allowRoot || rel != ".")
 		}
 		if !os.IsNotExist(err) || current == stage || current == filepath.Dir(current) {
 			return false
@@ -79,7 +98,23 @@ func projectPath(stage, path string, allowRoot bool) bool {
 	}
 }
 
+func hasAdditionalContexts(raw json.RawMessage) bool {
+	switch string(bytes.TrimSpace(raw)) {
+	case "", "null", "[]", "{}":
+		return false
+	default:
+		return true
+	}
+}
+
 func ValidateRuntime(m Model, stage string) error {
+	for _, refs := range []map[string]fileRef{m.Configs, m.Secrets} {
+		for name, ref := range refs {
+			if ref.File != "" && !projectPath(stage, ref.File, false) {
+				return fmt.Errorf("file source for %s is outside its project", name)
+			}
+		}
+	}
 	for name, v := range m.Volumes {
 		if len(v.DriverOpts) > 0 {
 			return fmt.Errorf("volume %s uses host-specific driver options and requires separate review", name)
@@ -87,7 +122,7 @@ func ValidateRuntime(m Model, stage string) error {
 	}
 
 	for name, s := range m.Services {
-		if s.Privileged || s.NetworkMode == "host" || s.PID == "host" || s.IPC == "host" || len(s.Devices) > 0 || len(s.CapAdd) > 0 {
+		if s.UseAPISocket || len(s.VolumesFrom) > 0 || s.Privileged || s.NetworkMode == "host" || s.PID == "host" || s.IPC == "host" || len(s.Devices) > 0 || len(s.CapAdd) > 0 {
 			return fmt.Errorf("service %s requests privileged host access; use a separately reviewed deployment", name)
 		}
 		for _, option := range s.SecurityOpt {
@@ -106,8 +141,21 @@ func ValidateRuntime(m Model, stage string) error {
 			}
 		}
 		if s.Build != nil {
-			if !projectPath(stage, s.Build.Context, true) {
+			build := s.Build
+			if build.Privileged || build.Network == "host" || len(build.Entitlements) > 0 || hasAdditionalContexts(build.AdditionalContexts) {
+				return fmt.Errorf("service %s uses build privileges or additional contexts requiring separate review", name)
+			}
+			if !projectPath(stage, build.Context, true) {
 				return fmt.Errorf("service %s build context escapes its project", name)
+			}
+			if build.Dockerfile != "" {
+				path := build.Dockerfile
+				if !filepath.IsAbs(path) {
+					path = filepath.Join(build.Context, path)
+				}
+				if !projectPath(stage, path, false) {
+					return fmt.Errorf("service %s Dockerfile escapes its project", name)
+				}
 			}
 		}
 	}

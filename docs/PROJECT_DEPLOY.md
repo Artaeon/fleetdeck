@@ -161,3 +161,5 @@ The web runner verifies the tracked Git revision and resolves local image identi
 Use `fleetdeck deploy plan --dir /path/to/project` for a local read-only review of the resolved Compose project, published ports, image references, user, healthcheck and security options. An absent Compose setting is distinguished from an inherited image default. The command returns a failing exit code if the runtime policy rejects the plan.
 
 Destroying an imported or discovered project stops its Compose stack and removes its FleetDeck registration. The original project directory and Linux account are kept.
+
+If the running images or the current Compose configuration differ from the last verified state, the dashboard stops before replacing containers. Reconcile the checkout and its private environment with the recorded deployment before retrying. A runtime rollback verifies container images and health. Database and volume recovery require an application-specific backup and restore.

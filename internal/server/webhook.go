@@ -415,6 +415,9 @@ func (s *Server) finishWebDeployment(dep *db.Deployment, status, message string,
 }
 
 func (s *Server) findProjectByRepo(repoName string) *db.Project {
+	if strings.TrimSpace(repoName) == "" {
+		return nil
+	}
 	projects, err := s.db.ListProjects()
 	if err != nil {
 		return nil

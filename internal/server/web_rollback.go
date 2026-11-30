@@ -99,7 +99,7 @@ func captureRollback(ctx context.Context, dir string, evidence *db.RuntimeEviden
 	}
 	result.fingerprint = fmt.Sprintf("%x", sha256.Sum256(data))
 	if evidence != nil && evidence.ModelSHA256 != "" && (evidence.ModelSHA256 != result.fingerprint || !maps.Equal(evidence.Images, images)) {
-		return webRollback{}, nil
+		return webRollback{}, errors.New("running images or resolved Compose configuration differ from the last verified state; reconcile the project before deploying")
 	}
 	if err := compose.ValidatePlan(data, dir); err != nil {
 		return result, err

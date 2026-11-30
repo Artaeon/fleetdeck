@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"github.com/fleetdeck/fleetdeck/internal/compose"
 	"io"
 	"os"
 	"path/filepath"
@@ -284,10 +285,7 @@ func TestBuildIgnoresPrivateReferencesAfterUserNegations(t *testing.T) {
 	put(t, stage, "api/.dockerignore", "*.txt\n!private.conf\n")
 	m := model{Services: map[string]serviceModel{"app": {}}}
 	s := m.Services["app"]
-	s.Build = &struct {
-		Context    string `json:"context"`
-		Dockerfile string `json:"dockerfile"`
-	}{Context: filepath.Join(stage, "api"), Dockerfile: "Dockerfile"}
+	s.Build = &compose.BuildModel{Context: filepath.Join(stage, "api"), Dockerfile: "Dockerfile"}
 	m.Services["app"] = s
 	files, err := protectBuildContexts(stage, m, []string{"api/private.conf", "data"})
 	if err != nil {
