@@ -110,8 +110,15 @@ func summarizeSecurity(r securitywatch.Report, now time.Time) fleet.Security {
 				}
 			}
 		}
+		critical := 0
+		v.RuntimeCritical = &critical
 		for _, c := range r.Containers {
 			v.RuntimeFindings += len(c.Findings)
+			for _, f := range c.Findings {
+				if strings.EqualFold(f.Severity, "critical") {
+					critical++
+				}
+			}
 		}
 		if v.Critical+v.High+v.RuntimeFindings > 0 {
 			v.Status = "attention"

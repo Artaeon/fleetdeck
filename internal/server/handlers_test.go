@@ -275,7 +275,21 @@ func TestHandleDeleteProjectInvalidName(t *testing.T) {
 	}
 }
 
+func mockComposeDown(t *testing.T, success bool) {
+	t.Helper()
+	dir := t.TempDir()
+	script := "#!/bin/sh\nexit 1\n"
+	if success {
+		script = "#!/bin/sh\n[ \"$*\" = \"compose down\" ]\n"
+	}
+	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+}
+
 func TestHandleDeleteProjectSuccess(t *testing.T) {
+	mockComposeDown(t, true)
 	srv, database := setupTestServer(t)
 
 	dir := t.TempDir()
@@ -311,6 +325,7 @@ func TestHandleDeleteProjectSuccess(t *testing.T) {
 }
 
 func TestHandleDeleteProjectKeepData(t *testing.T) {
+	mockComposeDown(t, true)
 	srv, database := setupTestServer(t)
 
 	dir := t.TempDir()

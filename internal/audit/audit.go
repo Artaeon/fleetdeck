@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 )
@@ -210,4 +211,28 @@ func currentUser() string {
 		return u.Username
 	}
 	return "unknown"
+}
+
+// Request durably records authorization before privileged web operations start.
+func Request(actor, project, operation, requestID, outcome string) error {
+	mu.Lock()
+	defer mu.Unlock()
+	if logFile == nil {
+		return fmt.Errorf("audit log unavailable")
+	}
+	entry := AuditEntry{Timestamp: time.Now().UTC(), Action: "http." + operation, Project: project, User: actor, Details: "request_id=" + requestID + " outcome=" + outcome, Success: outcome == "requested" || strings.HasPrefix(outcome, "2")}
+	data, err := json.Marshal(entry)
+	if err != nil {
+		return err
+	}
+	if _, err = logFile.Write(append(data, '\n')); err != nil {
+		return err
+	}
+	if err = logFile.Sync(); err != nil {
+		return err
+	}
+	if info, err := logFile.Stat(); err == nil && info.Size() >= maxFileSize {
+		rotate()
+	}
+	return nil
 }

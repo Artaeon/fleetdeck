@@ -48,14 +48,13 @@ var destroyCmd = &cobra.Command{
 		// Step 1: Stop containers
 		ui.Step(1, totalSteps, "Stopping containers...")
 		if err := project.ComposeDown(p.ProjectPath); err != nil {
-			warnings = append(warnings, fmt.Sprintf("stopping containers: %v", err))
-			ui.Warn("Could not stop containers: %v (continuing...)", err)
+			return fmt.Errorf("stopping containers: %w", err)
 		} else {
 			ui.Success("Containers stopped")
 		}
 
 		// Step 2: Delete GitHub repo if needed
-		if p.GitHubRepo != "" && !keepRepo {
+		if p.GitHubRepo != "" && p.Source != "dashboard" && !keepRepo {
 			ui.Step(2, totalSteps, "Deleting GitHub repository...")
 			if err := project.DeleteGitHubRepo(p.GitHubRepo); err != nil {
 				warnings = append(warnings, fmt.Sprintf("deleting GitHub repo: %v", err))
@@ -71,8 +70,7 @@ var destroyCmd = &cobra.Command{
 		if !keepData {
 			ui.Step(3, totalSteps, "Removing project data and user...")
 			if err := os.RemoveAll(p.ProjectPath); err != nil {
-				warnings = append(warnings, fmt.Sprintf("removing directory: %v", err))
-				ui.Warn("Could not remove project directory: %v", err)
+				return fmt.Errorf("removing directory: %w", err)
 			}
 			if err := project.DeleteLinuxUser(name); err != nil {
 				warnings = append(warnings, fmt.Sprintf("deleting user: %v", err))

@@ -250,7 +250,7 @@ func (s *Server) completeOIDC(w http.ResponseWriter, r *http.Request) {
 		fail("userinfo_claims")
 		return
 	}
-	if !slices.Contains(user.Groups, o.settings.AdminGroup) {
+	if !slices.Contains(user.Groups, o.settings.AdminGroup) && (s.cfg.Fleet.Enabled || !s.hasProjectGrant(user.Groups, "", "")) {
 		fail("admin_group")
 		return
 	}

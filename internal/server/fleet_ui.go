@@ -31,7 +31,7 @@ function render(){
   const state=text('td',n.status==='observed'?'Received':'Unknown',tr,n.status==='observed'?'':'unknown');if(n.observed_at)text('div',date(n.observed_at),state,'muted');if(n.version)text('div','FleetDeck '+n.version,state,'muted');
   text('td',n.status==='observed'?String(n.projects):'—',tr);
   const m=n.monitoring;const mc=text('td',m?m.status:'unknown',tr,m?m.status:'unknown');if(m)text('div',m.healthy+' healthy · '+m.unhealthy+' failing · '+m.unknown+' unknown',mc,'muted');
-  const s=n.security;const sc=text('td',s?s.status:'unknown',tr,s?s.status:'unknown');if(s){text('div',s.critical+' critical · '+s.high+' high · '+s.runtime_findings+' runtime · '+s.unknown+' unknown',sc,'muted');text('div',date(s.checked_at),sc,'muted');}
+  const s=n.security;const sc=text('td',s?s.status:'unknown',tr,s?s.status:'unknown');if(s){text('div',(s.critical+(s.runtime_critical||0))+' critical · '+s.high+' high (image) · '+s.runtime_findings+' runtime'+(s.runtime_critical==null && s.runtime_findings?' (severity unknown)':'')+' · '+s.unknown+' unknown',sc,'muted');text('div',date(s.checked_at),sc,'muted');}
   const access=text('td','',tr);if(n.details){const b=text('button','Project details',access);b.addEventListener('click',()=>details(n));}else{text('span','Summary only',access,'muted');}
  }
 }

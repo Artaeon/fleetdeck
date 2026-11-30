@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"github.com/fleetdeck/fleetdeck/internal/compose"
 	"os"
 	"path/filepath"
 	"strings"
@@ -258,6 +259,9 @@ func deployLocal(cmd *cobra.Command, dir, name, domain string, prof *profiles.Pr
 	}
 	defer lock.Release()
 
+	if err := compose.CheckPlan(cmd.Context(), projectPath, filepath.Join(projectPath, "docker-compose.yml")); err != nil {
+		return err
+	}
 	// Pre-deploy snapshot to protect against failed deployments
 	autoSnapshot(name, "deploy")
 

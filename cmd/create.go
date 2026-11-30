@@ -112,6 +112,14 @@ automatically (user deleted, directories removed, GitHub repo deleted, etc).`,
 
 		// Step 1: Create Linux user
 		ui.Step(1, totalSteps, "Creating Linux user %s...", linuxUser)
+		if err := os.Mkdir(projectPath, 0750); err != nil {
+			return fmt.Errorf("reserve new project directory: %w", err)
+		}
+		cleanups = append(cleanups, func() {
+			if err := os.RemoveAll(projectPath); err != nil {
+				ui.Warn("Cleanup: %v", err)
+			}
+		})
 		if err := project.CreateLinuxUser(name, projectPath); err != nil {
 			return fmt.Errorf("creating Linux user: %w", err)
 		}

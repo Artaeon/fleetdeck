@@ -30,9 +30,10 @@ type Config struct {
 }
 
 type AuditConfig struct {
-	Journal bool   `toml:"journal"`
-	Enabled bool   `toml:"enabled"`
-	LogPath string `toml:"log_path"`
+	RequireAcknowledgement bool   `toml:"require_acknowledgement"`
+	Journal                bool   `toml:"journal"`
+	Enabled                bool   `toml:"enabled"`
+	LogPath                string `toml:"log_path"`
 }
 
 type ServerConfig struct {
@@ -52,13 +53,19 @@ type ServerConfig struct {
 }
 
 // OIDCConfig contains deployment settings, never a private signing key.
+type ProjectGrant struct {
+	Project string `toml:"project"`
+	Group   string `toml:"group"`
+	Role    string `toml:"role"`
+}
 type OIDCConfig struct {
-	Enabled          bool   `toml:"enabled"`
-	Issuer           string `toml:"issuer"`
-	ClientID         string `toml:"client_id"`
-	ClientSecretFile string `toml:"client_secret_file"`
-	PublicURL        string `toml:"public_url"`
-	AdminGroup       string `toml:"admin_group"`
+	ProjectGrants    []ProjectGrant `toml:"project_grants"`
+	Enabled          bool           `toml:"enabled"`
+	Issuer           string         `toml:"issuer"`
+	ClientID         string         `toml:"client_id"`
+	ClientSecretFile string         `toml:"client_secret_file"`
+	PublicURL        string         `toml:"public_url"`
+	AdminGroup       string         `toml:"admin_group"`
 	// Empty means webauthn. hardware additionally requires Authelia's hwk claim.
 	AuthenticationMethod string `toml:"authentication_method"`
 }
@@ -318,6 +325,9 @@ const minEncryptionKeyChars = 16
 // security-critical or produce exotic failure modes — we'd rather users
 // start with sensible defaults than drown in validation errors.
 func (c *Config) Validate() error {
+	if c != nil && c.Audit.RequireAcknowledgement && !c.Audit.Enabled {
+		return fmt.Errorf("audit acknowledgement requires audit logging")
+	}
 	if c == nil {
 		return fmt.Errorf("nil config")
 	}

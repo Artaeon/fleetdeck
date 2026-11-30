@@ -70,10 +70,8 @@ func CaptureObserver(path, label string, input io.Reader, now time.Time) error {
 	if s.CheckedAt != nil && !s.CheckedAt.IsZero() && now.Sub(*s.CheckedAt) <= 26*time.Hour {
 		// The observer protocol provides aggregate image/runtime counts. Package
 		// and restart coverage cannot be inferred and is represented as incomplete.
-		h := securitywatch.Observation{CheckedAt: s.CheckedAt.UTC(), Critical: s.Critical, Warnings: s.High + s.RuntimeFindings, Unknown: s.Unknown + 1}
-		if s.Status == "unknown" && s.Unknown == 0 {
-			h.Unknown++
-		}
+		critical, warnings, unknown := observerCounts(s)
+		h := securitywatch.Observation{CheckedAt: s.CheckedAt.UTC(), Critical: critical, Warnings: warnings, Unknown: unknown}
 		if n := len(state.History); n == 0 || h.CheckedAt.After(state.History[n-1].CheckedAt) {
 			state.History = append(state.History, h)
 			if len(state.History) > 56 {
@@ -82,6 +80,22 @@ func CaptureObserver(path, label string, input io.Reader, now time.Time) error {
 		}
 	}
 	return deliverystate.Write(path, state, 128<<10)
+}
+
+func observerCounts(s fleet.Security) (critical, warnings, unknown int) {
+	critical, warnings, unknown = s.Critical, s.High, s.Unknown+1
+	if s.RuntimeCritical == nil {
+		if s.RuntimeFindings > 0 {
+			unknown++
+		}
+	} else {
+		critical += *s.RuntimeCritical
+		warnings += s.RuntimeFindings - *s.RuntimeCritical
+	}
+	if s.Status == "unknown" && s.Unknown == 0 {
+		unknown++
+	}
+	return
 }
 
 func observerNode(in Input, now time.Time, maxAge time.Duration) Node {
@@ -111,17 +125,21 @@ func observerNode(in Input, now time.Time, maxAge time.Duration) Node {
 	if s.Status != "ok" && s.Status != "attention" && s.Status != "unknown" {
 		return n
 	}
-	n.Critical = s.Critical
-	n.Warnings = s.High + s.RuntimeFindings
-	n.Unknown = s.Unknown + 1
-	if s.Status == "unknown" && s.Unknown == 0 {
-		n.Unknown++
+	if !s.ValidRuntimeCounts() {
+		return n
+	}
+	n.Critical, n.Warnings, n.Unknown = observerCounts(s)
+	if s.RuntimeCritical == nil {
+		n.UnclassifiedRuntime = s.RuntimeFindings
 	}
 	n.Actions = []string{"review_observer_scope"}
 	if s.Status == "attention" || n.Critical+n.Warnings > 0 {
 		n.Status = "attention"
 		n.Actions = []string{"review_observer_findings", "review_observer_scope"}
 	}
-	n.evidence = fmt.Sprintf("%s/%d/%d/%d/%d", s.Status, s.Critical, s.High, s.RuntimeFindings, s.Unknown)
+	if n.UnclassifiedRuntime > 0 {
+		n.Actions = append(n.Actions, "unclassified_runtime")
+	}
+	n.evidence = fmt.Sprintf("%s/%d/%d/%d/%d", s.Status, n.Critical, n.Warnings, s.RuntimeFindings, n.Unknown)
 	return n
 }

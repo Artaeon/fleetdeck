@@ -2,6 +2,7 @@ package health
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os/exec"
@@ -36,7 +37,11 @@ type composePSEntry struct {
 // CheckProject inspects the running containers for the compose project at
 // projectPath and returns a health report.
 func CheckProject(projectPath string) (*HealthReport, error) {
-	cmd := exec.Command("docker", "compose", "ps", "--all", "--format", "json")
+	return CheckProjectContext(context.Background(), projectPath)
+}
+
+func CheckProjectContext(ctx context.Context, projectPath string) (*HealthReport, error) {
+	cmd := exec.CommandContext(ctx, "docker", "compose", "ps", "--all", "--format", "json")
 	cmd.Dir = projectPath
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer

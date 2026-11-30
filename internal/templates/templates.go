@@ -3,6 +3,7 @@ package templates
 import (
 	"bytes"
 	"fmt"
+	"sort"
 	"text/template"
 )
 
@@ -13,6 +14,9 @@ type TemplateData struct {
 }
 
 type Template struct {
+	Stage       string
+	Upstream    string
+	Port        int
 	Name        string
 	Description string
 	Dockerfile  string
@@ -41,6 +45,7 @@ func List() []*Template {
 	for _, t := range registry {
 		templates = append(templates, t)
 	}
+	sort.Slice(templates, func(i, j int) bool { return templates[i].Name < templates[j].Name })
 	return templates
 }
 

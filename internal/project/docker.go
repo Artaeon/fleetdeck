@@ -1,8 +1,10 @@
 package project
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/fleetdeck/fleetdeck/internal/compose"
 	"github.com/fleetdeck/fleetdeck/internal/edge"
 	"os/exec"
 	"strings"
@@ -15,6 +17,9 @@ type ContainerStatus struct {
 }
 
 func ComposeUp(projectPath string) error {
+	if err := compose.CheckPlan(context.Background(), projectPath, ""); err != nil {
+		return fmt.Errorf("docker compose up: %w", err)
+	}
 	if err := edge.Prepare(projectPath, "", edge.LocalRunner{}); err != nil {
 		return err
 	}

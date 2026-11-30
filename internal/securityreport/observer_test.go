@@ -37,7 +37,7 @@ func TestObserverBindsCurrentSnapshotAndRetainsHistoryWithoutSecrets(t *testing.
 		t.Fatal(err)
 	}
 	n := r.Nodes[0]
-	if n.Critical != 2 || n.Warnings != 4 || n.Unknown != 1 || n.Status != "attention" || len(n.history) != 1 || n.Version != "1.2.3" {
+	if n.Critical != 2 || n.Warnings != 3 || n.Unknown != 2 || n.UnclassifiedRuntime != 1 || n.Status != "attention" || len(n.history) != 1 || n.Version != "1.2.3" {
 		t.Fatalf("invalid summary %+v", n)
 	}
 	stale, _ := BuildSources(nil, []Input{in}, now.Add(3*time.Hour), 26*time.Hour)

@@ -101,6 +101,7 @@ func (m *Metrics) refreshCache(s *Server) {
 	defer cancel()
 
 	projects, _ := s.db.ListProjects()
+	snap := s.inventory.snapshot(ctx)
 	var running, stopped, totalContainers int
 	for _, p := range projects {
 		switch p.Status {
@@ -109,8 +110,7 @@ func (m *Metrics) refreshCache(s *Server) {
 		case "stopped":
 			stopped++
 		}
-		_, cnt := countContainers(p.ProjectPath)
-		totalContainers += cnt
+		totalContainers += snap.counts[p.ProjectPath]
 		// Bail early if the outer budget is blown — prevents us from
 		// walking 100 projects while the ticker fires again.
 		if ctx.Err() != nil {

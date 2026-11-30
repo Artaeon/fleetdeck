@@ -1,0 +1,50 @@
+x-fleetdeck:
+  edge-network: fleetdeck-{{.Name}}-edge
+services:
+  app:
+    labels:
+      - "traefik.enable=${FLEETDECK_PUBLIC:-false}"
+      - "traefik.docker.network=fleetdeck-{{.Name}}-edge"
+      - "traefik.http.routers.{{.Name}}.rule=Host(`{{.Domain}}`)"
+      - "traefik.http.routers.{{.Name}}.entrypoints=websecure"
+      - "traefik.http.routers.{{.Name}}.tls=true"
+      - "traefik.http.routers.{{.Name}}.tls.certresolver=letsencrypt"
+      - "traefik.http.services.{{.Name}}.loadbalancer.server.port=8080"
+    build: .
+    image: "{{.Name}}-gatus:5.38.0"
+    user: "65532:65532"
+    read_only: true
+    cap_drop: [ALL]
+    volumes: [history:/data]
+    configs:
+      - source: checks
+        target: /config/config.yaml
+    healthcheck:
+      test: ["CMD", "/bin/busybox", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    ports:
+      - "127.0.0.1::8080"
+    restart: unless-stopped
+    pids_limit: 256
+    mem_limit: 256m
+    security_opt: [no-new-privileges:true]
+volumes:
+  history: {}
+configs:
+  checks:
+    content: |
+      storage:
+        type: sqlite
+        path: /data/gatus.db
+      endpoints:
+        - name: Local status service
+          url: http://127.0.0.1:8080/health
+          interval: 60s
+          conditions: ["[STATUS] == 200"]
+
+networks:
+  default:
+    name: fleetdeck-{{.Name}}-edge
+    external: true
