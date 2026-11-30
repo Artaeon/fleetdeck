@@ -1,6 +1,8 @@
 name: Two-host recovery drill
 on:
   workflow_dispatch:
+  schedule:
+    - cron: '17 3 * * 2'
   pull_request:
     paths:
       - 'internal/backup/**'
@@ -9,6 +11,10 @@ on:
       - 'internal/config/rehearsal.go'
       - 'cmd/release_rehearse.go'
       - 'cmd/backup*.go'
+      - 'cmd/recovery.go'
+      - 'internal/config/config.go'
+      - 'internal/recovery/**'
+      - 'internal/templates/catalog/uptime-kuma.yaml'
       - 'internal/templates/catalog/easyappointments.yaml'
       - 'tests/integration/standby/**'
       - '.github/workflows/standby-drill.yml'
@@ -152,7 +158,18 @@ jobs:
       - name: Restore and time application reads and writes
         run: |
           bash tests/integration/standby/calendar.sh recover
-          cat "$RUNNER_TEMP/drill-result.json" >> "$GITHUB_STEP_SUMMARY"
+          for result in "$RUNNER_TEMP/"{calendar-pilot,status-pilot}-*.json; do
+            echo "#### $(basename "$result" .json)" >> "$GITHUB_STEP_SUMMARY"
+            jq -r '"Outcome: **\(.status)** · read \(.read_after_outage_ms) ms · verified write \(.write_verified_after_outage_ms) ms · checkpoint age \(.recovery_point_age_ms) ms · missing records/uploads before checkpoint \(.missing_records_before_point)/\(.missing_uploads_before_point) · later acknowledgements missing \(.acknowledged_missing_after_point)"' "$result" >> "$GITHUB_STEP_SUMMARY"
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: recovery-assessments-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/calendar-pilot-*.json
+            ${{ runner.temp }}/status-pilot-*.json
+          retention-days: 14
 
       - name: Run the isolated restore, candidate and rollback compatibility checks
         env:

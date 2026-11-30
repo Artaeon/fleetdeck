@@ -256,6 +256,15 @@ func (r Report) briefingText(s Schedule, language string, changed map[string]boo
 	} else {
 		fmt.Fprintf(&b, words(de, "Current scans %d/%d · %d critical · %d findings/updates · %d incomplete\n", "Aktuelle Scans %d/%d · %d kritisch · %d Hinweise/Updates · %d ungeklärte Prüfungen\n"), scanned, len(r.Nodes), critical, warnings, incomplete)
 	}
+	if len(r.Recovery) > 0 {
+		passed := 0
+		for _, v := range r.Recovery {
+			if v.Status == "passed" {
+				passed++
+			}
+		}
+		fmt.Fprintf(&b, words(de, "Recovery objectives met: %d/%d projects\n", "Wiederherstellungsziele erfüllt: %d/%d Projekte\n"), passed, len(r.Recovery))
+	}
 	lines := 0
 	for _, n := range r.priorities() {
 		if changed != nil && !changed[n.Label] {

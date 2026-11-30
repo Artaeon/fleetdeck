@@ -285,6 +285,23 @@ func (r Report) CalendarPDF(s Schedule, language string) ([]byte, error) {
 			}
 		}
 	}
+	for i, v := range r.Recovery {
+		if i%7 == 0 {
+			p = newPage(tr("Application recovery", "Anwendungswiederherstellung"))
+		}
+		y := 167 + (i%7)*86
+		p.text(42, y, 10, true, ink, v.Project+"   /   "+v.Status)
+		p.text(42, y+16, 9, false, ink, recoveryTimings(v, de))
+		stamp := tr("No measurement", "Keine Messung")
+		if v.Checked > 0 {
+			stamp = time.UnixMilli(v.Checked).In(s.Location).Format("2006-01-02 15:04 MST")
+		}
+		p.text(42, y+31, 9, false, muted, stamp+"   /   "+v.Objective.Owner+"   /   "+v.Objective.Probe)
+		if v.Checked > 0 {
+			p.text(42, y+46, 9, false, muted, fmt.Sprintf(tr("Missing records / uploads: %d / %d. Changed: %d. Later receipts missing: %d.", "Fehlende Einträge / Uploads: %d / %d. Verändert: %d. Spätere Einträge fehlen: %d."), v.MissingRecords, v.MissingUploads, v.Changed, v.MissingLater))
+		}
+		p.rule(y + 62)
+	}
 	for i, p := range pages {
 		p.rule(797)
 		p.text(42, 817, 9, false, muted, tr("Internal   /   FleetDeck security operations", "Intern   /   FleetDeck Sicherheitsbetrieb"))

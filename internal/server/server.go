@@ -28,6 +28,7 @@ import (
 	"github.com/fleetdeck/fleetdeck/internal/fleet"
 	"github.com/fleetdeck/fleetdeck/internal/health"
 	"github.com/fleetdeck/fleetdeck/internal/project"
+	"github.com/fleetdeck/fleetdeck/internal/recovery"
 	"github.com/fleetdeck/fleetdeck/internal/releasejob"
 	"github.com/fleetdeck/fleetdeck/internal/templates"
 	"golang.org/x/time/rate"
@@ -554,6 +555,7 @@ func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 // --- API Handlers ---
 
 type apiProject struct {
+	Recovery            *recovery.Result    `json:"recovery,omitempty"`
 	Permissions         map[string]bool     `json:"permissions,omitempty"`
 	LastRuntime         *db.RuntimeEvidence `json:"last_verified_runtime,omitempty"`
 	ReleaseTargets      map[string]string   `json:"release_targets,omitempty"`
@@ -859,7 +861,13 @@ func (s *Server) handleGetProject(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	var recoveryResult *recovery.Result
+	if _, ok := s.cfg.Recovery.Projects[name]; ok {
+		v := s.cfg.Recovery.Report(name, time.Now())
+		recoveryResult = &v
+	}
 	writeJSON(w, apiProject{
+		Recovery:    recoveryResult,
 		Permissions: permissions, LastRuntime: runtimeEvidence, ReleaseTargets: releases, LastBackup: lastBackup,
 		ID:          p.ID,
 		Name:        p.Name,

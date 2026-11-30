@@ -108,6 +108,8 @@ application dependencies still need their own checks.
 
 ## Recovery before confidence
 
+Set a recovery time, recovery point, owner and business check per project. The project overview and optional calendar report show the most recent measured drill. The weekly two-host exercise restores an Easy!Appointments booking and a Uptime Kuma status page with its uploaded PNG, then checks detection of missing data. [Configure application recovery objectives](docs/RECOVERY_OBJECTIVES.md).
+
 Protected source updates verify a server-side snapshot before replacing files.
 Stateful writers stop during backup/build, so this path has a maintenance window.
 Existing `.env`, referenced private files and persistent data are preserved.

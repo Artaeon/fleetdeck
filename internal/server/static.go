@@ -1548,6 +1548,19 @@ const appJS = `
         html += detailItem('Status', project.status);
         html += detailItem('Latest backup', project.last_backup ? new Date(project.last_backup).toLocaleString() : 'No recorded backup');
         Object.entries(project.release_targets || {}).forEach(function(pair) { html += detailItem(pair[0],pair[1]); });
+        var recovery = project.recovery;
+        if (recovery) {
+            var seconds = function(ms) { return ms == null ? 'unverified' : (ms / 1000).toFixed(2) + ' s'; };
+            html += detailItem('Recovery drill', recovery.status + ' · ' + recovery.objective.owner + ' · ' + recovery.objective.probe);
+            html += detailItem('Recovery time / target', seconds(recovery.write_verified_after_outage_ms) + ' / ' + recovery.objective.rto);
+            html += detailItem('Recovery point age / target', seconds(recovery.recovery_point_age_ms) + ' / ' + recovery.objective.rpo);
+            html += detailItem('Last drill / validity', (recovery.checked_ms ? new Date(recovery.checked_ms).toLocaleString() : 'No verified measurement') + ' / ' + recovery.objective.max_age);
+            if (recovery.checked_ms) {
+                html += detailItem('Missing records / uploads at checkpoint', recovery.missing_records_before_point + ' / ' + recovery.missing_uploads_before_point);
+                html += detailItem('Changed at checkpoint / later writes missing', recovery.changed_before_point + ' / ' + recovery.acknowledged_missing_after_point);
+            }
+            if (recovery.reasons) html += detailItem('Recovery findings', recovery.reasons.join(', '));
+        }
         var evidence=project.last_verified_runtime;
         html += detailItem('Last verified runtime',evidence ? evidence.outcome + ' · ' + new Date(evidence.checked_at).toLocaleString() : 'No verified runtime recorded');
         if (evidence) Object.entries(evidence.images || {}).forEach(function(pair) { html += detailItem(pair[0],pair[1]); });

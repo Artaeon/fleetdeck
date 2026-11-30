@@ -50,6 +50,13 @@ func newSecurityReportCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if include, _ := cmd.Flags().GetBool("recovery"); include {
+				rc, err := config.Load(cfgFile)
+				if err != nil {
+					return err
+				}
+				r.Recovery = rc.Recovery.Reports(r.GeneratedAt)
+			}
 			controls, _ := cmd.Flags().GetString("control-evidence")
 			key, _ := cmd.Flags().GetString("control-public-key")
 			signature, _ := cmd.Flags().GetString("control-signature")
@@ -121,6 +128,7 @@ func newSecurityReportCmd() *cobra.Command {
 			return securityreport.Deliver(state, r, language, interval, providers)
 		},
 	}
+	c.Flags().Bool("recovery", false, "Include application recovery objectives from the configured evidence directory")
 	c.Flags().StringArray("observer-input", nil, "Enrolled node=/private/observer-record.json from capture-observer (repeatable)")
 	c.Flags().StringArray("input", nil, "Explicit neutral-label=/private/scanner-state.json (repeat for each expected host)")
 	c.Flags().String("language", "en", "Report language: en or de")

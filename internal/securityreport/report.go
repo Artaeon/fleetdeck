@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/fleetdeck/fleetdeck/internal/recovery"
 	"github.com/fleetdeck/fleetdeck/internal/securitywatch"
 )
 
@@ -33,10 +34,11 @@ type Node struct {
 	Previous            *securitywatch.Observation `json:"previous_observation,omitempty"`
 }
 type Report struct {
-	Schema      int       `json:"schema"`
-	GeneratedAt time.Time `json:"generated_at"`
-	Nodes       []Node    `json:"nodes"`
-	NotCovered  []string  `json:"not_covered"`
+	Recovery    []recovery.Result `json:"application_recovery,omitempty"`
+	Schema      int               `json:"schema"`
+	GeneratedAt time.Time         `json:"generated_at"`
+	Nodes       []Node            `json:"nodes"`
+	NotCovered  []string          `json:"not_covered"`
 }
 
 func Inputs(values []string) ([]Input, error) {
@@ -314,6 +316,9 @@ func (r Report) Text(language string, compact bool) string {
 		fmt.Fprintln(&b, "\nNicht erfasst: SSH/MFA, externe Erreichbarkeit, Offsite-Sicherung/Wiederherstellung, Integrität des Hosters. Weniger Befunde allein belegen keine Behebung. Es wurde nichts aktualisiert.")
 	} else {
 		fmt.Fprintln(&b, "\nNot covered: SSH/MFA, external reachability, offsite backup/restore, provider integrity. Fewer findings alone do not prove remediation. No updates were installed.")
+	}
+	for _, v := range r.Recovery {
+		fmt.Fprintln(&b, v.Project+" · "+v.Status+" · "+recoveryTimings(v, de))
 	}
 	return b.String()
 }

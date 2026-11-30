@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/fleetdeck/fleetdeck/internal/fleet"
+	"github.com/fleetdeck/fleetdeck/internal/recovery"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 )
 
 type Config struct {
+	Recovery   recovery.Config  `toml:"recovery"`
 	Fleet      fleet.Config     `toml:"fleet"`
 	Server     ServerConfig     `toml:"server"`
 	Traefik    TraefikConfig    `toml:"traefik"`
@@ -328,6 +330,9 @@ const minEncryptionKeyChars = 16
 // security-critical or produce exotic failure modes — we'd rather users
 // start with sensible defaults than drown in validation errors.
 func (c *Config) Validate() error {
+	if err := c.Recovery.Validate(); err != nil {
+		return err
+	}
 	if c != nil && c.Audit.RequireAcknowledgement && !c.Audit.Enabled {
 		return fmt.Errorf("audit acknowledgement requires audit logging")
 	}
