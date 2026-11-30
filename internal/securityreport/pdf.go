@@ -229,7 +229,7 @@ func (r Report) CalendarPDF(s Schedule, language string) ([]byte, error) {
 	p.text(42, 284, 15, true, ink, tr("Additional controls", "Weitere Kontrollen"))
 	p.text(42, 308, 10, false, muted, tr("An unverified control requires separate evidence.", "Für ungeprüfte Kontrollen ist ein eigener Nachweis erforderlich."))
 	if len(r.Nodes[0].Controls) == 0 {
-		for i, v := range []string{tr("SSH access and multifactor authentication", "SSH-Zugänge und Mehrfaktoranmeldung"), tr("External reachability and firewall rules", "Externe Erreichbarkeit und Firewallregeln"), tr("Offsite backups and successful restoration", "Externe Sicherung und erfolgreiche Wiederherstellung"), tr("Hosting provider integrity", "Integrität des Hostinganbieters")} {
+		for i, v := range []string{tr("SSH access and multifactor authentication", "SSH-Zugänge und Mehrfaktoranmeldung"), tr("External reachability and firewall rules", "Externe Erreichbarkeit und Firewallregeln"), tr("Host-wide offsite backups and restoration", "Hostweite externe Sicherung und Wiederherstellung"), tr("Hosting provider integrity", "Integrität des Hostinganbieters")} {
 			y := 348 + i*41
 			p.text(42, y, 11, false, ink, v)
 			p.text(456, y, 10, true, muted, tr("Unverified", "Ungeprüft"))

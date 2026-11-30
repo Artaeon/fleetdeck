@@ -23,6 +23,15 @@ assessment(){
     if [[ $mode == intact ]]; then
         cli "${args[@]}" --record > "$result"
         cli recovery report "$project" | jq -e '.status=="passed"' >/dev/null
+        # The same real observations must fail when both time budgets are too tight.
+        local strict="$base/strict.toml" exceeded="$RUNNER_TEMP/$project-exceeded.json"
+        sed -e 's/^rto="5m"$/rto="1ms"/' -e 's/^rpo="5m"$/rpo="1ms"/' "$base/config.toml" > "$strict"
+        if "$RUNNER_TEMP/fleetdeck" --config "$strict" "${args[@]}" > "$exceeded"; then
+            echo "Both one-millisecond budgets unexpectedly passed" >&2
+            return 1
+        fi
+        jq -e '.status=="failed" and (.reasons|sort)==["rpo_exceeded","rto_exceeded"]' "$exceeded" >/dev/null
+        chmod 644 "$exceeded"
     else
         if cli "${args[@]}" > "$result"; then echo "Unexpected successful negative control" >&2; return 1; fi
         jq -e '.status=="failed" and (.reasons|index("integrity_failed")!=null)' "$result" >/dev/null

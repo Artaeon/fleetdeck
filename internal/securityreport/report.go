@@ -313,12 +313,20 @@ func (r Report) Text(language string, compact bool) string {
 		}
 		fmt.Fprintln(&b, words(de, "Hosting provider integrity remains unverified.", "Die Integrität des Hostinganbieters bleibt ungeprüft."))
 	} else if de {
-		fmt.Fprintln(&b, "\nNicht erfasst: SSH/MFA, externe Erreichbarkeit, Offsite-Sicherung/Wiederherstellung, Integrität des Hosters. Weniger Befunde allein belegen keine Behebung. Es wurde nichts aktualisiert.")
+		fmt.Fprintln(&b, "\nAuf Hostebene nicht erfasst: SSH/MFA, externe Erreichbarkeit, Offsite-Sicherung/Wiederherstellung, Integrität des Hosters. Weniger Befunde allein belegen keine Behebung. Es wurde nichts aktualisiert.")
 	} else {
-		fmt.Fprintln(&b, "\nNot covered: SSH/MFA, external reachability, offsite backup/restore, provider integrity. Fewer findings alone do not prove remediation. No updates were installed.")
+		fmt.Fprintln(&b, "\nNot covered: host-wide SSH/MFA, external reachability, offsite backup/restore, provider integrity. Fewer findings alone do not prove remediation. No updates were installed.")
 	}
-	for _, v := range r.Recovery {
-		fmt.Fprintln(&b, v.Project+" · "+v.Status+" · "+recoveryTimings(v, de))
+	if len(r.Recovery) > 0 {
+		fmt.Fprintln(&b, recoverySummary(r.Recovery, de))
+		if !compact {
+			for _, v := range r.Recovery {
+				fmt.Fprintln(&b, v.Project+" · "+v.Objective.Owner+" · "+v.Objective.Probe+" · "+v.Status+" · "+recoveryTimings(v, de))
+				if v.Checked > 0 {
+					fmt.Fprintf(&b, words(de, "Measured %s · missing records/uploads %d/%d · changed %d · later acknowledgements missing %d\n", "Gemessen %s · fehlende Einträge/Uploads %d/%d · verändert %d · spätere Einträge fehlen %d\n"), time.UnixMilli(v.Checked).UTC().Format(time.RFC3339), v.MissingRecords, v.MissingUploads, v.Changed, v.MissingLater)
+				}
+			}
+		}
 	}
 	return b.String()
 }

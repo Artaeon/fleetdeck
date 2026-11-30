@@ -16,6 +16,7 @@ import (
 
 	"github.com/fleetdeck/fleetdeck/internal/config"
 	"github.com/fleetdeck/fleetdeck/internal/db"
+	"github.com/fleetdeck/fleetdeck/internal/recovery"
 )
 
 // ---------------------------------------------------------------------------
@@ -1206,6 +1207,7 @@ func TestWebhookIgnoresVariousNonPushEvents(t *testing.T) {
 
 func TestHandleGetProjectResponseFormat(t *testing.T) {
 	srv, database := setupTestServer(t)
+	srv.cfg.Recovery = recovery.Config{Directory: filepath.Join(t.TempDir(), "evidence"), Projects: map[string]recovery.Objective{"format-test": {Owner: "ops", Probe: "read-write", RTO: "5m", RPO: "1m", MaxAge: "168h"}}}
 
 	dir := t.TempDir()
 	p := &db.Project{
@@ -1232,6 +1234,9 @@ func TestHandleGetProjectResponseFormat(t *testing.T) {
 		t.Fatalf("decode: %v", err)
 	}
 
+	if proj.Recovery == nil || proj.Recovery.Status != "never_tested" || proj.Recovery.RTO != nil || proj.Recovery.Objective.RPO != "1m" {
+		t.Fatalf("incorrect initial recovery state: %+v", proj.Recovery)
+	}
 	if proj.Name != "format-test" {
 		t.Errorf("Name = %q, want format-test", proj.Name)
 	}

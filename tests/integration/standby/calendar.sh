@@ -183,8 +183,9 @@ recover)
     assessment "$name" "$base/calendar-target.json" intact
     jq -e '.acknowledged_missing_after_point==1' "$RUNNER_TEMP/$name-intact.json" >/dev/null
     api "appointments/$saved" -X DELETE >/dev/null
-    api appointments | jq -e --argjson id "$saved" 'type=="array" and all(.[]; .id != $id)' >/dev/null
-    jq '.observed.saved="missing"' "$base/calendar-target.json" > "$base/calendar-damaged.json"
+    api appointments | jq -e 'select(type=="array")' > "$base/recovered-list.json"
+    damaged_digest=$(observe_booking "$saved")
+    jq --arg digest "$damaged_digest" '.observed.saved=$digest' "$base/calendar-target.json" > "$base/calendar-damaged.json"
     assessment "$name" "$base/calendar-damaged.json" missing-record
     jq -e '.missing_records_before_point==1 and .missing_uploads_before_point==0' "$RUNNER_TEMP/$name-missing-record.json" >/dev/null
     kuma recover

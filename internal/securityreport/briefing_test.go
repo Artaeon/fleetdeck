@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/fleetdeck/fleetdeck/internal/monitor"
+	"github.com/fleetdeck/fleetdeck/internal/recovery"
 	"github.com/fleetdeck/fleetdeck/internal/securitywatch"
 )
 
@@ -32,6 +33,22 @@ func privateState(t *testing.T) string {
 	return filepath.Join(d, "state.json")
 }
 
+func TestRecoveryCoverageAcrossReportEditions(t *testing.T) {
+	r := Report{GeneratedAt: time.Now(), Nodes: []Node{{Label: "host"}}, Recovery: []recovery.Result{{Project: "pilot", Objective: recovery.Objective{Owner: "team", Probe: "booking", RTO: "1m", RPO: "5m"}, Status: "never_tested"}}}
+	if !strings.Contains(r.Text("de", false), "RTO ungeprüft / 1m") || !strings.Contains(r.Text("en", true), "0/1 projects") {
+		t.Fatal("missing recovery targets")
+	}
+	for _, edition := range []string{"daily", "weekly", "monthly"} {
+		s := calendar(t, edition)
+		pdf, err := r.CalendarPDF(s, "en")
+		if err != nil || !bytes.Contains(pdf, []byte(fmt.Sprintf("%x", "Application recovery"))) {
+			t.Fatalf("missing PDF evidence (%s): %v", edition, err)
+		}
+		if !strings.Contains(r.briefingText(s, "en", nil), "0/1 projects") || len(r.Week(s).Recovery) != 1 {
+			t.Fatal("missing recovery coverage", edition)
+		}
+	}
+}
 func TestWeekUsesLocalDaysAndRecordsGaps(t *testing.T) {
 	s := calendar(t, "weekly")
 	// The local clock changed during this seven-day period.

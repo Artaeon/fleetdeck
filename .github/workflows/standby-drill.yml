@@ -158,6 +158,7 @@ jobs:
       - name: Restore and time application reads and writes
         run: |
           bash tests/integration/standby/calendar.sh recover
+          jq -r '"Easy!Appointments handoff: \(.handoff_ms) ms · restore to read: \(.restore_to_read_ms) ms"' "$RUNNER_TEMP/drill-result.json" >> "$GITHUB_STEP_SUMMARY"
           for result in "$RUNNER_TEMP/"{calendar-pilot,status-pilot}-*.json; do
             echo "#### $(basename "$result" .json)" >> "$GITHUB_STEP_SUMMARY"
             jq -r '"Outcome: **\(.status)** · read \(.read_after_outage_ms) ms · verified write \(.write_verified_after_outage_ms) ms · checkpoint age \(.recovery_point_age_ms) ms · missing records/uploads before checkpoint \(.missing_records_before_point)/\(.missing_uploads_before_point) · later acknowledgements missing \(.acknowledged_missing_after_point)"' "$result" >> "$GITHUB_STEP_SUMMARY"
