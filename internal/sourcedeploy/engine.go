@@ -68,14 +68,14 @@ type Engine struct {
 	DB          *db.DB
 	Runner      Runner
 	CreateUser  func(string, string) error
-	Backup      func(*config.Config, *db.DB, *db.Project) (*db.BackupRecord, error)
+	Backup      func(*config.Config, *db.DB, *db.Project, []string) (*db.BackupRecord, error)
 	PrepareEdge func(context.Context, string, string) error
 }
 
 func New(c *config.Config, d *db.DB) *Engine {
 	return &Engine{Config: c, DB: d, Runner: LocalRunner{}, CreateUser: project.CreateLinuxUser,
-		Backup: func(c *config.Config, d *db.DB, p *db.Project) (*db.BackupRecord, error) {
-			return backup.CreateBackup(c, d, p, "snapshot", "source-deploy", backup.Options{})
+		Backup: func(c *config.Config, d *db.DB, p *db.Project, files []string) (*db.BackupRecord, error) {
+			return backup.CreateBackup(c, d, p, "snapshot", "source-deploy", backup.Options{SourceFiles: files})
 		},
 		PrepareEdge: func(ctx context.Context, dir, file string) error {
 			return edge.Prepare(dir, file, edge.LocalRunner{Context: ctx})
@@ -351,12 +351,9 @@ func (e *Engine) Apply(ctx context.Context, o Options, input io.Reader, progress
 			return result, err
 		}
 		fmt.Fprintln(progress, "Creating server-side configuration, database and volume snapshot...")
-		record, err = e.Backup(e.Config, e.DB, p)
+		record, err = e.Backup(e.Config, e.DB, p, append(updates, private...))
 		if err != nil {
 			return result, fmt.Errorf("backup failed; no source files replaced: %w", err)
-		}
-		if err = backup.AddSourceFiles(path, record.Path, append(updates, private...)); err != nil {
-			return result, fmt.Errorf("source snapshot failed: %w", err)
 		}
 		checks, err := backup.VerifyExpectedBackup(record.Path, record.ManifestSHA256)
 		if err != nil || len(checks) == 0 || backup.HasFailures(checks) {

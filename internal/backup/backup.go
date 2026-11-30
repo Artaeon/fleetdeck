@@ -40,6 +40,7 @@ type ComponentInfo struct {
 }
 
 type Options struct {
+	SourceFiles []string
 	SkipDB      bool
 	SkipVolumes bool
 }
@@ -88,7 +89,12 @@ func CreateBackup(cfg *config.Config, database *db.DB, project *db.Project, back
 		return nil, fmt.Errorf("backing up config files: %w", err)
 	}
 	manifest.Components = append(manifest.Components, configComponents...)
-	ui.Success("Configuration files backed up (%d files)", len(configComponents))
+	if len(opts.SourceFiles) > 0 {
+		if err := addSourceFiles(project.ProjectPath, backupDir, opts.SourceFiles, &manifest); err != nil {
+			return nil, fmt.Errorf("backing up source files: %w", err)
+		}
+	}
+	ui.Success("Configuration files backed up (%d files)", len(manifest.Components))
 
 	// Step: Dump databases
 	if !opts.SkipDB {
