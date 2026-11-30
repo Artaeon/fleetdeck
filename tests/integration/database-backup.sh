@@ -118,8 +118,19 @@ data = (path.parent / dump['path']).read_bytes()
 dump.update(size_bytes=len(data), checksum=hashlib.sha256(data).hexdigest())
 path.write_text(json.dumps(manifest))
 PY
-cli backup verify "$name" "$id"
-if cli rollback "$name" --backup-id "$id" --no-snapshot; then
+if cli backup verify "$name" "$id"; then
+  echo 'Changed manifest passed the recorded digest' >&2; exit 1
+fi
+test "$(compose ps -q --status running app)" = "$app"
+# Register this intentionally invalid SQL fixture as its own recovery point,
+# with its own reviewed digest. The original recovery point stays pinned.
+fixture_id=$(python3 -c 'import uuid; print(uuid.uuid4())')
+fixture_dir="$base/backups/$name/$fixture_id"
+cp -a "$(dirname "$manifest")" "$fixture_dir"
+fixture_digest=$(sha256sum "$fixture_dir/manifest.json" | cut -d' ' -f1)
+cli backup register "$name" "$fixture_id" --manifest-sha256 "$fixture_digest"
+cli backup verify "$name" "$fixture_id"
+if cli rollback "$name" --backup-id "$fixture_id" --no-snapshot; then
   echo 'SQL import failure was reported as successful restore' >&2; exit 1
 fi
 test -z "$(compose ps -q --status running app)"
