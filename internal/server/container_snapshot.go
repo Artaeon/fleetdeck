@@ -15,6 +15,7 @@ type containerSnapshot struct {
 	counts  map[string]int
 	checked time.Time
 	known   bool
+	proxy   bool
 }
 type containerInventory struct {
 	mu   sync.Mutex
@@ -32,22 +33,25 @@ func (cache *containerInventory) snapshot(ctx context.Context) containerSnapshot
 	snapshot := containerSnapshot{counts: map[string]int{}}
 	// Compose supplies the working directory as a label, including on projects
 	// whose operator has selected a custom Compose project name.
-	cmd := exec.CommandContext(ctx, "docker", "ps", "--filter", "label=com.docker.compose.project", "--format", `{{json (.Label "com.docker.compose.project.working_dir")}}`)
+	cmd := exec.CommandContext(ctx, "docker", "ps", "--format", `{"project":{{json (.Label "com.docker.compose.project")}},"directory":{{json (.Label "com.docker.compose.project.working_dir")}},"proxy":{{json (.Label "io.fleetdeck.proxy")}},"name":{{json .Names}}}`)
 	pipe, err := cmd.StdoutPipe()
 	if err == nil && cmd.Start() == nil {
 		limited := &io.LimitedReader{R: pipe, N: 4 << 20}
 		decoder := json.NewDecoder(limited)
 		for {
-			var path string
-			err := decoder.Decode(&path)
+			var row struct{ Project, Directory, Proxy, Name string }
+			err := decoder.Decode(&row)
 			if err == io.EOF {
 				snapshot.known = limited.N > 0
 				break
 			}
-			if err != nil || !filepath.IsAbs(strings.TrimSpace(path)) {
+			if err != nil || (row.Project != "" && !filepath.IsAbs(row.Directory)) {
 				break
 			}
-			snapshot.counts[filepath.Clean(path)]++
+			snapshot.proxy = snapshot.proxy || row.Proxy == "true" || strings.Contains(row.Name, "traefik")
+			if row.Project != "" {
+				snapshot.counts[filepath.Clean(row.Directory)]++
+			}
 		}
 		if !snapshot.known {
 			cancel()

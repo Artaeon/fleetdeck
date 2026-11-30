@@ -2,6 +2,7 @@
 # Smoke test a disposable installation and a second Compose project restored from cold copies.
 set -euo pipefail
 [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted && $(id -u) == 0 ]]
+fixtures=$(cd "$(dirname "$0")" && pwd)
 recipe=$1
 case "$recipe" in
     gatus) port=8080 ;;
@@ -31,24 +32,72 @@ test_app() {
     [[ $addr == 127.0.0.1:* ]]
     case "$recipe" in
         gatus)
-            for i in {1..30}; do
-                if curl -fsS "http://$addr/api/v1/endpoints/statuses" | jq -e '[.[].results[]? | select(.success == true)] | length > 0' >/dev/null; then return; fi
-                sleep 3
-            done
-            return 1 ;;
+            wait_for_probe "$addr" true
+            curl -fsS "http://$addr/api/v1/endpoints/statuses" | jq -e '[.[] | select(.name=="Restore probe") | .results[] | select(.success==false)] | length>0' >/dev/null ;;
         easyappointments)
             curl -fsS "http://$addr/index.php/installation" >/dev/null
-            compose exec -T mysql sh -ec 'MYSQL_PWD="$MYSQL_PASSWORD" mysql --user="$MYSQL_USER" "$MYSQL_DATABASE" -Nse "SELECT COUNT(*) FROM ea_settings"' | grep -Eq "^[1-9][0-9]*$"
+            booking_api "$addr" "/appointments/$(cat "$base/booking")" | jq -e '.notes=="FleetDeck restoration fixture"' >/dev/null
             ;;
         uptime-kuma)
             curl -fsS "http://$addr/" >/dev/null
-            compose exec -T app node -e 'const fs=require("fs"); if(fs.statSync("/app/data/kuma.db").size===0)process.exit(1)'
+            kuma check < "$fixtures/kuma-monitor.cjs"
             ;;
     esac
 }
+wait_for_probe() {
+    local addr=$1 expected=$2
+    for i in {1..40}; do
+        if curl -fsS "http://$addr/api/v1/endpoints/statuses" | jq -e --argjson expected "$expected" '[.[]|select(.name=="Restore probe")|.results|sort_by(.timestamp)|last|select(.success==$expected)]|length>0' >/dev/null; then return 0; fi
+        sleep 2
+    done
+    return 1
+}
+booking_api() {
+    local addr=$1 resource=$2
+    shift 2
+    curl -fsS -u administrator:administrator -H 'Content-Type: application/json' "$@" "http://$addr/index.php/api/v1$resource"
+}
+kuma() {
+    compose exec -T -e FIXTURE_PASSWORD="$fixture_password" -e FIXTURE_OPERATION="$1" app node -
+}
+fixture_password=$(openssl rand -hex 24)
 project="$name"
+cp docker-compose.yml "$base/current.yaml"
+case "$recipe" in
+    gatus)
+        docker run -d --name "$name-probe" --network "fleetdeck-$name-edge" --network-alias probe busybox:1.37.0@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec sh -c 'mkdir /www; exec httpd -f -p 8081 -h /www' >/dev/null
+        cat >>gatus.yaml <<'CHECK'
+  - name: Restore probe
+    url: http://probe:8081/status
+    interval: 5s
+    conditions: ["[STATUS] == 200"]
+CHECK
+        cp Dockerfile "$base/current.Dockerfile"
+        sed -i 's/v5.38.0@sha256:[a-f0-9]*/v5.37.0@sha256:094eb186e55235db367e90e9d56140e5897b7044c41de23cde4cc18e6da1242e/' Dockerfile ;;
+    easyappointments) sed -i 's/1.6.1@sha256:[a-f0-9]*/1.6.0@sha256:ab35b8872d5d3328fa3afb641a89a75f3c6f96f3fb98d6d6d3447fff9d357fa1/' docker-compose.yml ;;
+    uptime-kuma) sed -i 's/2.5.12-rootless@sha256:[a-f0-9]*/2.5.11-rootless@sha256:d213a1d2b6a7d7c00afbcb936b53f585afea3e1620432b3a161b68bfffa13dac/' docker-compose.yml ;;
+esac
 compose up -d --build --wait --wait-timeout 240
-if [[ "$recipe" == easyappointments ]]; then compose exec -T app php index.php console install; fi
+if [[ "$recipe" == easyappointments ]]; then
+    compose exec -T app php index.php console install
+    addr=$(compose port app "$port")
+    customer=$(booking_api "$addr" /customers | jq -er '.[0].id')
+    service=$(booking_api "$addr" /services | jq -er '.[0].id')
+    provider=$(booking_api "$addr" /providers | jq -er '.[0].id')
+    payload=$(jq -n --argjson c "$customer" --argjson s "$service" --argjson p "$provider" '{customerId:$c,serviceId:$s,providerId:$p,start:"2031-02-10 10:00:00",end:"2031-02-10 10:30:00",notes:"FleetDeck restoration fixture"}')
+    booking_api "$addr" /appointments -X POST -d "$payload" | jq -er .id > "$base/booking"
+elif [[ "$recipe" == gatus ]]; then
+    addr=$(compose port app "$port")
+    wait_for_probe "$addr" false
+    docker exec "$name-probe" sh -c 'echo healthy > /www/status'
+elif [[ "$recipe" == uptime-kuma ]]; then
+    kuma create < "$fixtures/kuma-monitor.cjs"
+fi
+test_app
+cp "$base/current.yaml" docker-compose.yml
+if [[ "$recipe" == gatus ]]; then cp "$base/current.Dockerfile" Dockerfile; fi
+compose up -d --build --wait --wait-timeout 240
+if [[ "$recipe" == easyappointments ]]; then compose exec -T app php index.php console migrate; fi
 test_app
 compose stop
 helper=alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
@@ -65,3 +114,9 @@ for volume in "${volumes[@]}"; do
 done
 compose up -d --no-build --wait --wait-timeout 240
 test_app
+if [[ "$recipe" == easyappointments ]]; then
+    addr=$(compose port app "$port")
+    id=$(cat "$base/booking")
+    booking_api "$addr" "/appointments/$id" -X DELETE >/dev/null
+    booking_api "$addr" /appointments | jq -e --argjson id "$id" 'all(.[]; .id!=$id)' >/dev/null
+fi

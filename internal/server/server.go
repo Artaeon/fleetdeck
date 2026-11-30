@@ -1260,11 +1260,12 @@ func (s *Server) handleServerStatus(w http.ResponseWriter, r *http.Request) {
 		status.Containers += snap.counts[p.ProjectPath]
 	}
 
-	// Traefik
-	if out, err := exec.Command("docker", "ps", "--filter", "name=traefik", "--format", "{{.Status}}").Output(); err == nil && len(strings.TrimSpace(string(out))) > 0 {
-		status.Traefik = "running"
-	} else {
+	status.Traefik = "unknown"
+	if snap.known {
 		status.Traefik = "stopped"
+		if snap.proxy {
+			status.Traefik = "running"
+		}
 	}
 
 	writeJSON(w, status)

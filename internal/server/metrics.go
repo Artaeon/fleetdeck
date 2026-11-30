@@ -124,12 +124,8 @@ func (m *Metrics) refreshCache(s *Server) {
 	diskTotal, diskUsed := parseDiskUsage(s.cfg.Server.BasePath)
 
 	traefikUp := 0
-	if ctx.Err() == nil {
-		// exec.CommandContext so a hung docker daemon propagates the
-		// timeout instead of pinning the refresh goroutine.
-		if out, err := exec.CommandContext(ctx, "docker", "ps", "--filter", "name=traefik", "--format", "{{.Status}}").Output(); err == nil && len(strings.TrimSpace(string(out))) > 0 {
-			traefikUp = 1
-		}
+	if snap.proxy {
+		traefikUp = 1
 	}
 
 	m.cacheMu.Lock()
