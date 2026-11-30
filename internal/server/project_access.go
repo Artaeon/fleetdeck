@@ -74,6 +74,13 @@ func (s *Server) handleStagingRelease(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 403, "manifest outside staging target policy")
 		return
 	}
+	select {
+	case s.deploySem <- struct{}{}:
+		defer func() { <-s.deploySem }()
+	default:
+		writeError(w, http.StatusTooManyRequests, "deployment capacity reached")
+		return
+	}
 	runtime := releasejob.NewComposeRuntime(s.cfg, projectReleaseStore{s})
 	result, err := releasejob.NewExecutor(s.db, runtime).Execute(r.Context(), request)
 	if err != nil {

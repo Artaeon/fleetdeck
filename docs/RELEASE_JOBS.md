@@ -230,3 +230,21 @@ behind an operator-owned SSH forced command. It accepts only literal `status` an
 `apply`, requires an exact component/image-repository allowlist and refuses
 production. See [GitHub Actions and gated staging](GITHUB_STAGING.md) for the
 workflow, account policy, deployment protections and setup tests.
+
+## Canary-first rollout on staging receivers
+
+Assign a distinct SSH alias to each operator-configured forced-command staging receiver. Enroll its host key and use a per-target identity. Place each validated release manifest and the operator-owned plan in the same private directory. Each manifest uses the same release ID, manifest digest and component image digests, with a unique job ID and the expected current release of that target. Use a target-specific HTTPS readiness endpoint.
+
+```json
+{
+  "observation_seconds": 60,
+  "nodes": [
+    {"host":"calendar-canary","manifest":"canary.json","probe":"https://canary.example.org/ready"},
+    {"host":"calendar-next","manifest":"next.json","probe":"https://next.example.org/ready"}
+  ]
+}
+```
+
+Run `fleetdeck release rollout plan.json` for offline validation. Add `--apply` to contact the first receiver. For each node, FleetDeck checks the returned job identity and readiness, then samples the active release and HTTPS response on every updated node three times across the observation window. The first failure stops further hosts. Rerunning the same manifests relies on receiver idempotency and rechecks the running release. A rollback of previously updated nodes is a separate release decision. Traffic-level error budgets, database failover and production multi-host orchestration require their own operating plan.
+
+After a client disconnect or host restart, `fleetdeck release inspect JOB_ID` shows the durable reservation, target, requested manifest, recorded result and last committed release. A running reservation has no confirmed terminal result. Compare live image identity, data migration and readiness before any recovery decision. A failed replay continues to return a failure.

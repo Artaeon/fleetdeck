@@ -132,6 +132,13 @@ func validateReleaseJob(input io.Reader, output io.Writer) error {
 }
 
 func init() {
+	releaseCmd.AddCommand(&cobra.Command{Use: "inspect <job-id>", Short: "Show the durable release reservation and current target release", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		status, err := openDB().ReleaseJobStatus(cmd.Context(), args[0])
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(cmd.OutOrStdout()).Encode(status)
+	}})
 	releaseCmd.AddCommand(releaseValidateCmd)
 	releaseCmd.AddCommand(releaseApplyCmd)
 	rootCmd.AddCommand(releaseCmd)

@@ -4,7 +4,8 @@ services:
   app:
     labels:
       - "traefik.enable=false"
-    image: "${CALDIY_REPOSITORY:?set reviewed image repository}@sha256:${CALDIY_SHA256:?set reviewed image digest}"
+    pull_policy: never
+    image: "${CALDIY_REPOSITORY:+${CALDIY_REPOSITORY}@}sha256:${CALDIY_SHA256:?set reviewed image digest}"
     cap_drop: [NET_RAW]
     networks: [default, database]
     environment:

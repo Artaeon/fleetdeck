@@ -20,6 +20,9 @@ var appointmentsCompose string
 //go:embed catalog/uptime-kuma.yaml
 var kumaCompose string
 
+//go:embed catalog/build-cal-diy.sh
+var calendarBuild string
+
 //go:embed catalog/cal-diy-lab.yaml
 var calendarCompose string
 
@@ -28,7 +31,7 @@ func init() {
 		{Name: "gatus", Description: "Gatus status monitoring with persistent SQLite history", Dockerfile: gatusBuild, Files: map[string]string{"gatus.yaml": gatusConfig}, Compose: gatusCompose, Stage: "pilot", Upstream: "https://github.com/TwiN/gatus", Port: 8080},
 		{Name: "easyappointments", Description: "Easy!Appointments scheduling with private MySQL", Compose: appointmentsCompose, Stage: "pilot", Upstream: "https://github.com/alextselegidis/easyappointments", Port: 80, EnvTemplate: "DB_PASSWORD=__FLEETDECK_SECRET_DB__\nDB_ROOT_PASSWORD=__FLEETDECK_SECRET_ROOT__\n"},
 		{Name: "uptime-kuma", Description: "Rootless Uptime Kuma monitoring and status pages", Compose: kumaCompose, Stage: "pilot", Upstream: "https://github.com/louislam/uptime-kuma", Port: 3001},
-		{Name: "cal-diy-lab", Description: "Personal Cal.diy lab. Requires a reviewed application image digest.", Compose: calendarCompose, Stage: "lab", Upstream: "https://github.com/calcom/cal.diy", Port: 3000, EnvTemplate: "CALDIY_REPOSITORY=\nCALDIY_SHA256=\nDB_PASSWORD=__FLEETDECK_SECRET_DB__\nAUTH_SECRET=__FLEETDECK_SECRET_AUTH__\nENCRYPTION_KEY=__FLEETDECK_SECRET_ENCRYPTION__\n"},
+		{Name: "cal-diy-lab", Description: "Personal Cal.diy lab. Requires a reviewed application image digest.", Compose: calendarCompose, Files: map[string]string{"build-cal-diy.sh": calendarBuild}, Stage: "lab", Upstream: "https://github.com/calcom/cal.diy", Port: 3000, EnvTemplate: "CALDIY_REPOSITORY=\nCALDIY_SHA256=\nDB_PASSWORD=__FLEETDECK_SECRET_DB__\nAUTH_SECRET=__FLEETDECK_SECRET_AUTH__\nENCRYPTION_KEY=__FLEETDECK_SECRET_ENCRYPTION__\n"},
 	}
 	for i := range apps {
 		apps[i].GitIgnore = ".env\n.env.*\n"

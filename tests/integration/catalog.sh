@@ -103,6 +103,12 @@ if [[ "$recipe" == gatus ]]; then cp "$base/current.Dockerfile" Dockerfile; fi
 compose up -d --build --wait --wait-timeout 240
 if [[ "$recipe" == easyappointments ]]; then compose exec -T app php index.php console migrate; fi
 test_app
+if [[ "$recipe" == gatus ]]; then
+    mkdir -p "$RECOVERY_FIXTURE"
+    cp gatus.yaml "$RECOVERY_FIXTURE/gatus.yaml"
+    addr=$(compose port app "$port")
+    curl -fsS "http://$addr/api/v1/endpoints/statuses" | jq -er '[.[]|select(.name=="Restore probe")|.results[]|select(.success==true)|.timestamp]|max' > "$RECOVERY_FIXTURE/observed.txt"
+fi
 compose stop
 helper=alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
 mapfile -t volumes < <(compose config --volumes)
@@ -110,6 +116,10 @@ mapfile -t volumes < <(compose config --volumes)
 for volume in "${volumes[@]}"; do
     docker run --rm --network none -v "${project}_$volume:/data:ro" "$helper" tar -C /data -cf - . > "$base/backup/$volume.tar"
 done
+if [[ "$recipe" == gatus ]]; then
+    cp "$base/backup/history.tar" "$RECOVERY_FIXTURE/history.tar"
+    (cd "$RECOVERY_FIXTURE" && sha256sum history.tar gatus.yaml observed.txt > checksums)
+fi
 compose down
 project="$name-restore"
 compose create --no-build

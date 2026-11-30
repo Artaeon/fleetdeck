@@ -126,6 +126,9 @@ func (e *Executor) Execute(ctx context.Context, request Request) (Result, error)
 		if reservation.Result == nil {
 			return Result{}, errors.New("release job replay has no stored result")
 		}
+		if reservation.Result.Status != "succeeded" {
+			return *reservation.Result, fmt.Errorf("stored release job ended with status %s (%s)", reservation.Result.Status, reservation.Result.ErrorCode)
+		}
 		return *reservation.Result, nil
 	}
 	if reservation.State != ReservationAcquired {

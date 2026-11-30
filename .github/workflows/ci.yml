@@ -254,4 +254,25 @@ jobs:
       - name: Exercise generated Compose project
         env:
           RECIPE: ${{ matrix.recipe }}
-        run: sudo env GITHUB_ACTIONS=true RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" FLEETDECK_BINARY="$RUNNER_TEMP/fleetdeck" bash tests/integration/catalog.sh "$RECIPE"
+        run: sudo env GITHUB_ACTIONS=true RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" RECOVERY_FIXTURE="$RUNNER_TEMP/catalog-recovery" FLEETDECK_BINARY="$RUNNER_TEMP/fleetdeck" bash tests/integration/catalog.sh "$RECIPE"
+      - name: Retain the synthetic Gatus snapshot for the recovery runner
+        if: matrix.recipe == 'gatus'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: gatus-recovery
+          path: ${{ runner.temp }}/catalog-recovery
+          retention-days: 1
+          if-no-files-found: error
+
+  catalog-recovery:
+    name: Restore Gatus history on another host
+    needs: catalog
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: gatus-recovery
+          path: ${{ runner.temp }}/catalog-recovery
+      - run: bash tests/integration/gatus-recovery.sh "$RUNNER_TEMP/catalog-recovery"
