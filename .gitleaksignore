@@ -13,3 +13,7 @@ dd8398b3449c8d7b42208c4b65e8aafd097e4044:internal/detect/envfiles_test.go:stripe
 94ddb5b90e05a1ea2299d34c8372af58a6b0e79e:internal/environments/workflow_test.go:generic-api-key:326
 137cfcc0395f197c243d5aaee21d7450e55cb18a:internal/config/workflow_test.go:generic-api-key:372
 d910d056475aebe89dca0cf296fe017258afe8d9:internal/project/ssh_test.go:private-key:50
+# Easy!Appointments 1.6.0's public CLI installation fixture on a disposable runner.
+# Its upstream installer seeds these credentials after a fresh migration:
+# https://github.com/alextselegidis/easyappointments/blob/4bc7ecd51f3dade8e041558f2c23dda65bd6c43e/application/libraries/Instance.php#L99-L108
+b892995d610116f2960647ee1fc5d394e4be6d7e:tests/integration/catalog.sh:curl-auth-user:58
