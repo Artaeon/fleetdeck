@@ -67,6 +67,38 @@ func TestReadOnlyRegistryAfterLastWriterCloses(t *testing.T) {
 	}
 }
 
+func TestObserverBackupTimeBeforeRegistryUpgrade(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "registry.db")
+	writer, err := Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
+	project := &Project{Name: "demo", Domain: "example.invalid", ProjectPath: "/private/demo"}
+	if err := writer.CreateProject(project); err != nil {
+		t.Fatal(err)
+	}
+	backup := &BackupRecord{ProjectID: project.ID, Path: "/private/backup"}
+	if err := writer.CreateBackupRecord(backup); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writer.conn.Exec("ALTER TABLE backups DROP COLUMN manifest_sha256"); err != nil {
+		t.Fatal(err)
+	}
+	reader, err := OpenReadOnly(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	got, err := reader.LatestBackupTime(project.ID)
+	if err != nil || got == nil || !got.Equal(backup.CreatedAt) {
+		t.Fatalf("latest backup on a legacy host = %v, err = %v", got, err)
+	}
+	if got, err := reader.LatestBackupTime("project-with-no-backups"); err != nil || got != nil {
+		t.Fatalf("absent backup = %v, err = %v", got, err)
+	}
+}
+
 func TestReadOnlyRegistryNeverCreatesOrWrites(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "registry.db")
 	if _, err := OpenReadOnly(p); err == nil {

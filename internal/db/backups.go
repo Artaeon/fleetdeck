@@ -77,6 +77,22 @@ func (db *DB) ResolveBackupRecord(projectID, prefix string) (*BackupRecord, erro
 	return match, nil
 }
 
+// LatestBackupTime uses the original schema so a read-only observer can run
+// before the host has upgraded its registry.
+func (db *DB) LatestBackupTime(projectID string) (*time.Time, error) {
+	var created time.Time
+	err := db.conn.QueryRow(
+		`SELECT created_at FROM backups WHERE project_id = ? ORDER BY created_at DESC LIMIT 1`, projectID,
+	).Scan(&created)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &created, nil
+}
+
 func (db *DB) ListBackupRecords(projectID string, limit int) ([]*BackupRecord, error) {
 	if limit <= 0 {
 		limit = 50

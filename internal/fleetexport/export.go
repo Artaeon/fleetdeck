@@ -24,14 +24,11 @@ func Export(database *db.DB, node, version, commit, monitorPath, securityPath st
 	}
 	for _, p := range projects {
 		item := fleet.Project{Name: p.Name, RegistryStatus: p.Status}
-		backups, err := database.ListBackupRecords(p.ID, 1)
+		latest, err := database.LatestBackupTime(p.ID)
 		if err != nil {
 			return s, err
 		}
-		if len(backups) > 0 {
-			at := backups[0].CreatedAt
-			item.LastBackup = &at
-		}
+		item.LastBackup = latest
 		s.Projects = append(s.Projects, item)
 	}
 	if state, err := monitor.LoadState(monitorPath); monitorPath != "" && err == nil {
