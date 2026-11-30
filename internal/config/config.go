@@ -151,6 +151,7 @@ type ReleaseConfig struct {
 }
 
 type ReleaseTargetConfig struct {
+	Maintenance *ReleaseMaintenanceConfig `toml:"maintenance"`
 	// CI receive requires an exact component-to-registry repository allowlist.
 	ImageRepositories   map[string]string `toml:"image_repositories"`
 	Project             string            `toml:"project"`
@@ -164,6 +165,45 @@ type ReleaseTargetConfig struct {
 	HealthMaxAttempts   int               `toml:"health_max_attempts"`
 	HealthRetryInterval string            `toml:"health_retry_interval"`
 	HealthTimeout       string            `toml:"health_timeout"`
+}
+
+// Explicit opt-in for a synthetic, independently controlled maintenance target.
+type ReleaseMaintenanceConfig struct {
+	GuardCommand    string   `toml:"guard_command"`
+	BackupCommand   string   `toml:"backup_command"`
+	DatabaseService string   `toml:"database_service"`
+	MigratorService string   `toml:"migrator_service"`
+	WriterServices  []string `toml:"writer_services"`
+}
+
+func (t ReleaseTargetConfig) ValidateMaintenance() error {
+	m := t.Maintenance
+	if m == nil || t.Environment != "staging" || len(t.ImageRepositories) == 0 ||
+		!filepath.IsAbs(m.GuardCommand) || !filepath.IsAbs(m.BackupCommand) ||
+		m.GuardCommand == m.BackupCommand || !releaseIdentifierPattern.MatchString(m.DatabaseService) ||
+		len(m.WriterServices) == 0 || len(m.WriterServices) > 32 || t.MigrationService == "" || len(t.MigrationArgs) == 0 {
+		return fmt.Errorf("maintenance requires an isolated staging target, dedicated providers, database and writers")
+	}
+	if _, exists := t.ImageRepositories[m.DatabaseService]; exists {
+		return fmt.Errorf("the maintenance database cannot be a deployment component")
+	}
+	if !releaseIdentifierPattern.MatchString(m.MigratorService) || m.MigratorService == m.DatabaseService {
+		return fmt.Errorf("maintenance requires a dedicated one-shot migration service")
+	}
+	if _, exists := t.ImageRepositories[m.MigratorService]; exists {
+		return fmt.Errorf("maintenance migrator cannot be started as an application component")
+	}
+	seen := map[string]bool{}
+	for _, s := range m.WriterServices {
+		if !releaseIdentifierPattern.MatchString(s) || seen[s] || s == m.DatabaseService || t.ImageRepositories[s] == "" {
+			return fmt.Errorf("invalid or unpinned maintenance writer")
+		}
+		seen[s] = true
+	}
+	if !seen[t.MigrationService] {
+		return fmt.Errorf("migration service must be a pinned maintenance writer")
+	}
+	return nil
 }
 
 // ReleaseHealthPolicy is the normalized, operator-owned readiness window for
@@ -389,6 +429,16 @@ func validateReleaseConfig(release ReleaseConfig) error {
 		}
 	}
 	for id, target := range release.Targets {
+		if target.Maintenance != nil {
+			if err := target.ValidateMaintenance(); err != nil {
+				return fmt.Errorf("release target %s: %w", id, err)
+			}
+			for otherID, other := range release.Targets {
+				if otherID != id && other.Project == target.Project {
+					return fmt.Errorf("maintenance project must not be shared by multiple release targets")
+				}
+			}
+		}
 		if !releaseIdentifierPattern.MatchString(id) {
 			return fmt.Errorf("release target id %q is invalid", id)
 		}

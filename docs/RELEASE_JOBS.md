@@ -230,3 +230,6 @@ behind an operator-owned SSH forced command. It accepts only literal `status` an
 `apply`, requires an exact component/image-repository allowlist and refuses
 production. See [GitHub Actions and gated staging](GITHUB_STAGING.md) for the
 workflow, account policy, deployment protections and setup tests.
+
+For explicitly guarded synthetic staging migrations see
+[Operator maintenance releases](STAGING_MAINTENANCE_RELEASES.md).

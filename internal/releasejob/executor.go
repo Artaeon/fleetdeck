@@ -26,21 +26,23 @@ type Reservation struct {
 }
 
 type Result struct {
-	SchemaVersion  int                `json:"schema_version"`
-	JobID          string             `json:"job_id"`
-	IdempotencyKey string             `json:"idempotency_key"`
-	ReleaseID      string             `json:"release_id"`
-	TargetID       string             `json:"target_id"`
-	Status         string             `json:"status"`
-	StartedAt      time.Time          `json:"started_at"`
-	FinishedAt     *time.Time         `json:"finished_at,omitempty"`
-	Preflight      *PreflightEvidence `json:"preflight,omitempty"`
-	Backup         *BackupEvidence    `json:"backup,omitempty"`
-	Rollback       *RollbackEvidence  `json:"rollback,omitempty"`
-	Apply          *ApplyEvidence     `json:"apply,omitempty"`
-	Health         *HealthEvidence    `json:"health,omitempty"`
-	FailedStep     string             `json:"failed_step,omitempty"`
-	ErrorCode      string             `json:"error_code,omitempty"`
+	RequestSHA256  string               `json:"request_sha256,omitempty"`
+	SchemaVersion  int                  `json:"schema_version"`
+	JobID          string               `json:"job_id"`
+	IdempotencyKey string               `json:"idempotency_key"`
+	ReleaseID      string               `json:"release_id"`
+	TargetID       string               `json:"target_id"`
+	Status         string               `json:"status"`
+	StartedAt      time.Time            `json:"started_at"`
+	FinishedAt     *time.Time           `json:"finished_at,omitempty"`
+	Preflight      *PreflightEvidence   `json:"preflight,omitempty"`
+	Backup         *BackupEvidence      `json:"backup,omitempty"`
+	Rollback       *RollbackEvidence    `json:"rollback,omitempty"`
+	Apply          *ApplyEvidence       `json:"apply,omitempty"`
+	Health         *HealthEvidence      `json:"health,omitempty"`
+	Maintenance    *MaintenanceEvidence `json:"maintenance,omitempty"`
+	FailedStep     string               `json:"failed_step,omitempty"`
+	ErrorCode      string               `json:"error_code,omitempty"`
 }
 
 type PreflightEvidence struct {
@@ -105,6 +107,19 @@ func RequestSHA256(request Request) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("marshal release job: %w", err)
 	}
+	if request.SchemaVersion == MaintenanceSchemaVersion {
+		// All strings are bounded ASCII identifiers/digests and the only number
+		// is the integer schema version. Sorted object keys provide the common
+		// JCS representation without changing the historical v2 hash.
+		var object map[string]any
+		if err := json.Unmarshal(canonical, &object); err != nil {
+			return "", err
+		}
+		canonical, err = json.Marshal(object)
+		if err != nil {
+			return "", err
+		}
+	}
 	sum := sha256.Sum256(canonical)
 	return "sha256:" + hex.EncodeToString(sum[:]), nil
 }
@@ -126,6 +141,9 @@ func (e *Executor) Execute(ctx context.Context, request Request) (Result, error)
 		if reservation.Result == nil {
 			return Result{}, errors.New("release job replay has no stored result")
 		}
+		if request.SchemaVersion == MaintenanceSchemaVersion && reservation.Result.Status != "succeeded" {
+			return *reservation.Result, errors.New("maintenance release previously failed")
+		}
 		return *reservation.Result, nil
 	}
 	if reservation.State != ReservationAcquired {
@@ -133,13 +151,16 @@ func (e *Executor) Execute(ctx context.Context, request Request) (Result, error)
 	}
 
 	result := Result{
-		SchemaVersion:  SchemaVersion,
+		SchemaVersion:  request.SchemaVersion,
 		JobID:          request.JobID,
 		IdempotencyKey: request.IdempotencyKey,
 		ReleaseID:      request.ReleaseID,
 		TargetID:       request.Target.ID,
 		Status:         "running",
 		StartedAt:      startedAt,
+	}
+	if request.SchemaVersion == MaintenanceSchemaVersion {
+		result.RequestSHA256 = requestHash
 	}
 
 	current, err := e.store.CurrentRelease(ctx, request.Target.ID)
@@ -148,6 +169,9 @@ func (e *Executor) Execute(ctx context.Context, request Request) (Result, error)
 	}
 	if !sameOptionalString(current, request.Target.ExpectedCurrentReleaseID) {
 		return e.fail(ctx, result, "expected-current-release", "CURRENT_RELEASE_MISMATCH")
+	}
+	if request.Maintenance != nil {
+		return e.executeMaintenance(ctx, request, result)
 	}
 
 	preflight, err := e.runtime.Preflight(ctx, request)
@@ -190,10 +214,14 @@ func (e *Executor) Execute(ctx context.Context, request Request) (Result, error)
 		return e.fail(ctx, result, "health", "HEALTH_FAILED")
 	}
 
+	return e.succeed(ctx, result, request.ManifestDigest)
+}
+
+func (e *Executor) succeed(ctx context.Context, result Result, manifestDigest string) (Result, error) {
 	finishedAt := e.now()
 	result.Status = "succeeded"
 	result.FinishedAt = &finishedAt
-	if err := e.store.CompleteSuccess(ctx, result, request.ManifestDigest); err != nil {
+	if err := e.store.CompleteSuccess(ctx, result, manifestDigest); err != nil {
 		return Result{}, fmt.Errorf("persist successful release job: %w", err)
 	}
 	return result, nil

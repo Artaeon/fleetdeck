@@ -134,5 +134,6 @@ func validateReleaseJob(input io.Reader, output io.Writer) error {
 func init() {
 	releaseCmd.AddCommand(releaseValidateCmd)
 	releaseCmd.AddCommand(releaseApplyCmd)
+	releaseCmd.AddCommand(releaseStatusCmd)
 	rootCmd.AddCommand(releaseCmd)
 }
