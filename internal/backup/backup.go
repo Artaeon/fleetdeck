@@ -17,6 +17,8 @@ import (
 	"github.com/google/uuid"
 )
 
+const currentManifestVersion = "2"
+
 type Manifest struct {
 	Version     string          `json:"version"`
 	ProjectName string          `json:"project_name"`
@@ -60,7 +62,7 @@ func CreateBackup(cfg *config.Config, database *db.DB, project *db.Project, back
 	}()
 
 	manifest := Manifest{
-		Version:     "1",
+		Version:     currentManifestVersion,
 		ProjectName: project.Name,
 		ProjectPath: project.ProjectPath,
 		Domain:      project.Domain,

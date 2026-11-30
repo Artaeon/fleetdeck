@@ -20,11 +20,18 @@ base_path = "$base/projects"
 [audit]
 enabled = false
 [backup]
+base_path = "$base/native-backups"
 auto_snapshot = false
 CONFIG
 "$FLEETDECK_BINARY" --config "$base/config.toml" create "$name" --domain "$name.example.test" --template "$recipe" --skip-github
 cd "$base/projects/$name"
-docker network create "fleetdeck-$name-edge" >/dev/null
+docker network create --label io.fleetdeck.edge=true "fleetdeck-$name-edge" >/dev/null
+if [[ "$recipe" == easyappointments ]]; then
+    # FleetDeck attaches its trusted proxy during native startup. This fixture has no public ports.
+    docker run -d --name "$name-proxy" --label io.fleetdeck.proxy=true --read-only --cap-drop ALL \
+        --security-opt no-new-privileges traefik:v3.7.17@sha256:30ff62491aacdb862ceb8c9edcf2627da638d7deafdd4b6dab32fe34f8aa3e90 \
+        --entrypoints.web.address=:8080 >/dev/null
+fi
 compose() { docker compose -p "$project" "$@"; }
 test_app() {
     local addr
@@ -103,6 +110,51 @@ if [[ "$recipe" == gatus ]]; then cp "$base/current.Dockerfile" Dockerfile; fi
 compose up -d --build --wait --wait-timeout 240
 if [[ "$recipe" == easyappointments ]]; then compose exec -T app php index.php console migrate; fi
 test_app
+if [[ "$recipe" == easyappointments ]]; then
+    # Use the public FleetDeck commands on this disposable installation.
+    # Keep its generated credentials, dump and private manifest on this runner.
+    cli() { "$FLEETDECK_BINARY" --config "$base/config.toml" "$@"; }
+    addr=$(compose port app "$port")
+    id=$(cat "$base/booking")
+    booking_fields='{id,customerId,serviceId,providerId,start,end,notes}'
+    expected=$(booking_api "$addr" "/appointments/$id" | jq -ceS "$booking_fields | select(all(.[]; . != null))")
+    marker=$(openssl rand -hex 16)
+    compose exec -T app sh -ec 'printf %s "$1" > /var/www/html/storage/fleetdeck-drill.txt' sh "$marker"
+    compose stop app
+    cli backup create "$name"
+    manifests=("$base/native-backups/$name/"*/manifest.json)
+    [[ ${#manifests[@]} == 1 && -f ${manifests[0]} ]]
+    manifest=${manifests[0]}
+    backup_id=$(basename "$(dirname "$manifest")")
+    jq -e '.version == "2" and all(.components[]; .checksum | test("^[0-9a-f]{64}$"))
+           and ([.components[] | select(.type=="database" and .name=="mysql (MySQL)")] | length==1)
+           and ([.components[] | select(.type=="volume")] | length==1)' "$manifest" >/dev/null
+    cli backup verify "$name" "$backup_id"
+    compose up -d --wait --wait-timeout 180
+    addr=$(compose port app "$port")
+    later_payload=$(jq '.start="2031-02-11 10:00:00" | .end="2031-02-11 10:30:00" | .notes="After snapshot"' <<<"$payload")
+    later_id=$(booking_api "$addr" /appointments -X POST -d "$later_payload" | jq -er .id)
+    [[ $id != "$later_id" ]]
+    booking_api "$addr" "/appointments/$later_id" | jq -e '.notes=="After snapshot"' >/dev/null
+
+    started=$SECONDS
+    compose down --volumes
+    for volume in appointment-storage db-data; do
+        if docker volume inspect "${name}_$volume" >/dev/null 2>&1; then exit 1; fi
+    done
+    cli backup restore "$name" "$backup_id" --force
+    addr=$(compose port app "$port")
+    [[ $addr == 127.0.0.1:* ]]
+    for attempt in {1..60}; do
+        if actual=$(booking_api "$addr" "/appointments/$id" | jq -ceS "$booking_fields"); then break; fi
+        sleep 1
+    done
+    [[ $actual == "$expected" ]]
+    booking_api "$addr" /appointments | jq -e --argjson later "$later_id" 'all(.[]; .id!=$later)' >/dev/null
+    [[ $(compose exec -T app cat /var/www/html/storage/fleetdeck-drill.txt) == "$marker" ]]
+    mkdir -p "$RECOVERY_FIXTURE"
+    printf 'Native FleetDeck restore recovered the original booking and storage marker in %s seconds from simulated volume loss. The confirmed post-backup booking was absent. Scope: one disposable runner with cached images.\n' "$(( SECONDS - started ))" | tee "$RECOVERY_FIXTURE/calendar-summary.txt"
+fi
 if [[ "$recipe" == gatus ]]; then
     mkdir -p "$RECOVERY_FIXTURE"
     cp gatus.yaml "$RECOVERY_FIXTURE/gatus.yaml"

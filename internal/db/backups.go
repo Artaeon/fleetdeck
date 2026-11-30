@@ -40,6 +40,43 @@ func (db *DB) GetBackupRecord(id string) (*BackupRecord, error) {
 	return b, err
 }
 
+// ResolveBackupRecord searches the project's full history. An exact ID wins
+// over longer IDs. A shorter prefix must identify exactly one record.
+func (db *DB) ResolveBackupRecord(projectID, prefix string) (*BackupRecord, error) {
+	if prefix == "" {
+		return nil, fmt.Errorf("a nonempty backup ID or prefix is required")
+	}
+	rows, err := db.conn.Query(
+		`SELECT id, project_id, type, trigger_name, path, size_bytes, created_at
+           FROM backups WHERE project_id = ? AND substr(id, 1, length(?)) = ?
+           ORDER BY (id = ?) DESC, id LIMIT 2`, projectID, prefix, prefix, prefix)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var match *BackupRecord
+	for rows.Next() {
+		if match != nil {
+			return nil, fmt.Errorf("backup ID prefix %q is ambiguous; use a longer ID", prefix)
+		}
+		b := new(BackupRecord)
+		if err := rows.Scan(&b.ID, &b.ProjectID, &b.Type, &b.Trigger, &b.Path, &b.SizeBytes, &b.CreatedAt); err != nil {
+			return nil, err
+		}
+		if b.ID == prefix {
+			return b, nil
+		}
+		match = b
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if match == nil {
+		return nil, fmt.Errorf("backup %q not found for this project", prefix)
+	}
+	return match, nil
+}
+
 func (db *DB) ListBackupRecords(projectID string, limit int) ([]*BackupRecord, error) {
 	if limit <= 0 {
 		limit = 50

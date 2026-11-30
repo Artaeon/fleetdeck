@@ -255,6 +255,9 @@ jobs:
         env:
           RECIPE: ${{ matrix.recipe }}
         run: sudo env GITHUB_ACTIONS=true RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" RECOVERY_FIXTURE="$RUNNER_TEMP/catalog-recovery" FLEETDECK_BINARY="$RUNNER_TEMP/fleetdeck" bash tests/integration/catalog.sh "$RECIPE"
+      - name: Report native calendar recovery
+        if: matrix.recipe == 'easyappointments'
+        run: cat "$RUNNER_TEMP/catalog-recovery/calendar-summary.txt" >> "$GITHUB_STEP_SUMMARY"
       - name: Retain the synthetic Gatus snapshot for the recovery runner
         if: matrix.recipe == 'gatus'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

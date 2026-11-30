@@ -163,15 +163,12 @@ before it ran.`,
 		}
 
 		ui.Info("Restoring %s from pre-migration snapshot %s...", ui.Bold(p.Name), shortID(snapshotID))
-		// Reuse the existing rollback-to-specific-backup path. findBackupByPrefix
-		// is shared with cmd/rollback.go.
-		backups, err := d.ListBackupRecords(p.ID, 0)
+		match, err := d.GetBackupRecord(snapshotID)
 		if err != nil {
-			return err
+			return fmt.Errorf("looking up migration snapshot: %w", err)
 		}
-		match := findBackupByPrefix(backups, snapshotID)
-		if match == nil {
-			return fmt.Errorf("snapshot %s no longer exists (retention may have pruned it)", shortID(snapshotID))
+		if match.ProjectID != p.ID {
+			return fmt.Errorf("migration snapshot belongs to a different project")
 		}
 		return restoreBackupRecord(p, match)
 	},

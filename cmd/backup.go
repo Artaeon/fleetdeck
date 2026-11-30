@@ -159,27 +159,15 @@ so you can always go back.`,
 
 		backupID := args[1]
 
-		// Find the backup — try prefix match
-		backups, err := d.ListBackupRecords(p.ID, 0)
+		record, err := d.ResolveBackupRecord(p.ID, backupID)
 		if err != nil {
 			return err
 		}
-		var found *backup.Manifest
-		var foundPath string
-		for _, b := range backups {
-			if strings.HasPrefix(b.ID, backupID) {
-				m, err := backup.ReadManifest(b.Path)
-				if err != nil {
-					continue
-				}
-				found = m
-				foundPath = b.Path
-				break
-			}
+		found, err := backup.ReadManifest(record.Path)
+		if err != nil {
+			return fmt.Errorf("reading backup manifest: %w", err)
 		}
-		if found == nil {
-			return fmt.Errorf("backup %q not found for project %s", backupID, p.Name)
-		}
+		backupID = record.ID
 
 		force, _ := cmd.Flags().GetBool("force")
 		if !force {
@@ -209,7 +197,7 @@ so you can always go back.`,
 		volumesOnly, _ := cmd.Flags().GetBool("volumes-only")
 		dbOnly, _ := cmd.Flags().GetBool("db-only")
 
-		if err := backup.RestoreBackup(foundPath, p.ProjectPath, backup.RestoreOptions{
+		if err := backup.RestoreBackup(record.Path, p.ProjectPath, backup.RestoreOptions{
 			FilesOnly:   filesOnly,
 			VolumesOnly: volumesOnly,
 			DBOnly:      dbOnly,
@@ -240,41 +228,28 @@ var backupDeleteCmd = &cobra.Command{
 		backupID := args[1]
 		force, _ := cmd.Flags().GetBool("force")
 
-		// Find backup by prefix
-		backups, err := d.ListBackupRecords(p.ID, 0)
+		b, err := d.ResolveBackupRecord(p.ID, backupID)
 		if err != nil {
 			return err
 		}
-
-		for _, b := range backups {
-			if !strings.HasPrefix(b.ID, backupID) {
-				continue
+		if !force {
+			fmt.Printf("Delete backup %s (%s, %s)? [y/N] ", b.ID, b.Type, b.CreatedAt.Format("2006-01-02 15:04"))
+			reader := bufio.NewReader(os.Stdin)
+			answer, _ := reader.ReadString('\n')
+			if strings.TrimSpace(strings.ToLower(answer)) != "y" {
+				ui.Info("Aborted")
+				return nil
 			}
-
-			if !force {
-				fmt.Printf("Delete backup %s (%s, %s)? [y/N] ",
-					b.ID[:minInt(12, len(b.ID))], b.Type, b.CreatedAt.Format("2006-01-02 15:04"))
-				reader := bufio.NewReader(os.Stdin)
-				answer, _ := reader.ReadString('\n')
-				if strings.TrimSpace(strings.ToLower(answer)) != "y" {
-					ui.Info("Aborted")
-					return nil
-				}
-			}
-
-			if err := os.RemoveAll(b.Path); err != nil {
-				ui.Warn("Could not remove backup files: %v", err)
-			}
-			if err := d.DeleteBackupRecord(b.ID); err != nil {
-				return err
-			}
-
-			audit.Log("backup.delete", p.Name, fmt.Sprintf("id=%s", b.ID[:minInt(12, len(b.ID))]), true)
-			ui.Success("Backup %s deleted", b.ID[:minInt(12, len(b.ID))])
-			return nil
 		}
-
-		return fmt.Errorf("backup %q not found for project %s", backupID, p.Name)
+		if err := os.RemoveAll(b.Path); err != nil {
+			return fmt.Errorf("removing backup files: %w", err)
+		}
+		if err := d.DeleteBackupRecord(b.ID); err != nil {
+			return err
+		}
+		audit.Log("backup.delete", p.Name, "id="+b.ID, true)
+		ui.Success("Backup %s deleted", b.ID)
+		return nil
 	},
 }
 
@@ -388,30 +363,23 @@ Requires the 'rclone' binary on PATH and a remote pre-configured via
 			return err
 		}
 
-		backups, err := d.ListBackupRecords(p.ID, 0)
-		if err != nil {
-			return err
-		}
-		if len(backups) == 0 {
-			return fmt.Errorf("no backups for %s; create one with 'fleetdeck backup create %s'", p.Name, p.Name)
-		}
-
-		record := backups[0] // default: most recent
-		recordPath := backups[0].Path
+		var record *db.BackupRecord
 		if len(args) == 2 {
-			found := false
-			for _, b := range backups {
-				if strings.HasPrefix(b.ID, args[1]) {
-					record = b
-					recordPath = b.Path
-					found = true
-					break
-				}
+			record, err = d.ResolveBackupRecord(p.ID, args[1])
+			if err != nil {
+				return err
 			}
-			if !found {
-				return fmt.Errorf("backup %q not found for project %s", args[1], p.Name)
+		} else {
+			backups, err := d.ListBackupRecords(p.ID, 1)
+			if err != nil {
+				return err
 			}
+			if len(backups) == 0 {
+				return fmt.Errorf("no backups for %s", p.Name)
+			}
+			record = backups[0]
 		}
+		recordPath := record.Path
 		// ReadManifest validates the manifest on disk before we start
 		// shipping bytes across the network — fail fast on a corrupt local
 		// backup rather than uploading garbage.

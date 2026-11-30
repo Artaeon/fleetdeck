@@ -28,6 +28,9 @@ func RestoreBackup(backupPath, projectPath string, opts RestoreOptions) error {
 		return fmt.Errorf("reading manifest: %w", err)
 	}
 
+	if len(manifest.Components) == 0 {
+		return fmt.Errorf("backup manifest contains no components")
+	}
 	// Verify backup integrity before restoring
 	ui.Info("Verifying backup integrity before restore...")
 	results := verifyManifest(backupPath, manifest)
@@ -247,45 +250,44 @@ func restoreBindMount(archivePath, projectPath string) error {
 	return nil
 }
 
-// startDBContainer brings up the named DB service via docker compose and
-// waits for the container to start accepting exec calls. Returns an error
-// on timeout or startup failure so the caller doesn't silently proceed to
-// import a dump into a container that never came up.
+// Wait for the configured healthcheck and a read-only query against the exact
+// database before streaming the dump. Bootstrapping a fresh volume can take time.
 func startDBContainer(projectPath, componentName string) error {
-	// Extract service name from component name like "postgres (PostgreSQL)"
-	parts := strings.Fields(componentName)
-	if len(parts) == 0 {
-		return fmt.Errorf("invalid DB component name %q", componentName)
+	if !databaseComponentName.MatchString(componentName) {
+		return fmt.Errorf("unsupported database component %q", componentName)
 	}
-	serviceName := parts[0]
+	service := strings.Fields(componentName)[0]
 	if err := compose.CheckPlan(context.Background(), projectPath, ""); err != nil {
 		return fmt.Errorf("database restore policy: %w", err)
 	}
 
-	cmd := exec.Command("docker", "compose", "up", "-d", serviceName)
-	cmd.Dir = projectPath
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("starting %s: %s: %w", serviceName, strings.TrimSpace(string(out)), err)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	up := exec.CommandContext(ctx, "docker", "compose", "up", "-d", "--no-deps", "--wait", "--wait-timeout", "150", service)
+	up.Dir = projectPath
+	if err := up.Run(); err != nil {
+		return fmt.Errorf("starting database service %s: %w", service, err)
 	}
 
-	// Poll up to 60 s with a 2 s backoff. Previously the loop had no sleep,
-	// which meant 30 failed docker-exec attempts completed in a few ms and
-	// the function returned nil unconditionally — so a DB that never started
-	// would silently fail the dump import a moment later with a confusing
-	// error about the database being unreachable.
-	const (
-		attempts = 30
-		backoff  = 2 * time.Second
-	)
-	for i := 0; i < attempts; i++ {
-		wait := exec.Command("docker", "compose", "exec", "-T", serviceName, "true")
-		wait.Dir = projectPath
-		if err := wait.Run(); err == nil {
+	query := `exec psql -X -w -U "${POSTGRES_USER:-postgres}" -d "${POSTGRES_DB:-${POSTGRES_USER:-postgres}}" -c 'SELECT 1'`
+	if strings.HasSuffix(componentName, " (MySQL)") {
+		query = `export MYSQL_PWD="$MYSQL_ROOT_PASSWORD"; exec mysql --user=root --database="${MYSQL_DATABASE:-$MYSQL_DB}" --execute='SELECT 1'`
+	}
+	for {
+		probeCtx, stop := context.WithTimeout(ctx, 5*time.Second)
+		probe := exec.CommandContext(probeCtx, "docker", "compose", "exec", "-T", service, "sh", "-ec", query)
+		probe.Dir = projectPath
+		err := probe.Run()
+		stop()
+		if err == nil {
 			return nil
 		}
-		time.Sleep(backoff)
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("database %s did not accept a query before timeout", service)
+		case <-time.After(time.Second):
+		}
 	}
-	return fmt.Errorf("timed out waiting for %s to start (%d attempts, %s each)", serviceName, attempts, backoff)
 }
 
 func restoreDatabase(dumpPath, projectPath, componentName string) error {
@@ -374,5 +376,10 @@ func ReadManifest(backupPath string) (*Manifest, error) {
 	if err := json.Unmarshal(data, &m); err != nil {
 		return nil, fmt.Errorf("parsing manifest: %w", err)
 	}
-	return &m, nil
+	switch m.Version {
+	case "1", currentManifestVersion:
+		return &m, nil
+	default:
+		return nil, fmt.Errorf("unsupported backup manifest version %q", m.Version)
+	}
 }

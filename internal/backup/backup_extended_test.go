@@ -102,8 +102,8 @@ func TestCreateBackupFullFlow(t *testing.T) {
 		t.Fatalf("parse manifest: %v", err)
 	}
 
-	if manifest.Version != "1" {
-		t.Errorf("expected version 1, got %s", manifest.Version)
+	if manifest.Version != "2" {
+		t.Errorf("expected version 2, got %s", manifest.Version)
 	}
 	if manifest.ProjectName != "create-full" {
 		t.Errorf("expected project name create-full, got %s", manifest.ProjectName)

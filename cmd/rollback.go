@@ -42,43 +42,30 @@ func runRollback(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	// Fetch last 10 backups
-	backups, err := d.ListBackupRecords(p.ID, 10)
-	if err != nil {
-		return fmt.Errorf("listing backups: %w", err)
-	}
-	if len(backups) == 0 {
-		ui.Warn("No backups found for %s", ui.Bold(p.Name))
-		ui.Info("Create one with: fleetdeck backup create %s", p.Name)
-		return nil
-	}
-
 	useLatest, _ := cmd.Flags().GetBool("latest")
 	backupID, _ := cmd.Flags().GetString("backup-id")
-
 	var selected *db.BackupRecord
-
-	switch {
-	case backupID != "":
-		// Find by ID prefix
-		selected = findBackupByPrefix(backups, backupID)
-		if selected == nil {
-			return fmt.Errorf("backup %q not found for project %s", backupID, p.Name)
-		}
-
-	case useLatest:
-		// The list is ordered by created_at DESC, so index 0 is the most recent
-		selected = backups[0]
-		ui.Info("Using most recent backup: %s (%s, %s)",
-			selected.ID[:minInt(12, len(selected.ID))],
-			selected.Type,
-			selected.CreatedAt.Format("2006-01-02 15:04"))
-
-	default:
-		// Interactive selection
-		selected, err = promptBackupSelection(backups)
+	if cmd.Flags().Changed("backup-id") {
+		selected, err = d.ResolveBackupRecord(p.ID, backupID)
 		if err != nil {
 			return err
+		}
+	} else {
+		backups, err := d.ListBackupRecords(p.ID, 10)
+		if err != nil {
+			return fmt.Errorf("listing backups: %w", err)
+		}
+		if len(backups) == 0 {
+			return fmt.Errorf("no backups found for %s", p.Name)
+		}
+		if useLatest {
+			selected = backups[0]
+			ui.Info("Using most recent backup: %s (%s, %s)", selected.ID, selected.Type, selected.CreatedAt.Format("2006-01-02 15:04"))
+		} else {
+			selected, err = promptBackupSelection(backups)
+			if err != nil {
+				return err
+			}
 		}
 	}
 
@@ -95,37 +82,7 @@ func runRollback(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	// Perform the restore
-	shortID := selected.ID[:minInt(12, len(selected.ID))]
-	ui.Info("Restoring %s from backup %s...", ui.Bold(p.Name), shortID)
-	fmt.Println()
-
-	if err := backup.RestoreBackup(selected.Path, p.ProjectPath, backup.RestoreOptions{}); err != nil {
-		return fmt.Errorf("restoring backup: %w", err)
-	}
-
-	// Update project status
-	if err := d.UpdateProjectStatus(p.Name, "running"); err != nil {
-		ui.Warn("Could not update project status: %v", err)
-	}
-
-	fmt.Println()
-	ui.Success("Project %s rolled back to backup %s (%s from %s)",
-		ui.Bold(p.Name),
-		shortID,
-		selected.Type,
-		selected.CreatedAt.Format("2006-01-02 15:04"))
-
-	return nil
-}
-
-func findBackupByPrefix(backups []*db.BackupRecord, prefix string) *db.BackupRecord {
-	for _, b := range backups {
-		if strings.HasPrefix(b.ID, prefix) {
-			return b
-		}
-	}
-	return nil
+	return restoreBackupRecord(p, selected)
 }
 
 // restoreBackupRecord runs the full restore pipeline for an existing
