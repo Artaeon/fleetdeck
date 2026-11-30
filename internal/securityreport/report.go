@@ -313,7 +313,7 @@ func (r Report) Text(language string, compact bool) string {
 		}
 		fmt.Fprintln(&b, words(de, "Hosting provider integrity remains unverified.", "Die Integrität des Hostinganbieters bleibt ungeprüft."))
 	} else if de {
-		fmt.Fprintln(&b, "\nAuf Hostebene nicht erfasst: SSH/MFA, externe Erreichbarkeit, Offsite-Sicherung/Wiederherstellung, Integrität des Hosters. Weniger Befunde allein belegen keine Behebung. Es wurde nichts aktualisiert.")
+		fmt.Fprintln(&b, "\nNicht erfasst auf Hostebene: SSH/MFA, externe Erreichbarkeit, Offsite-Sicherung/Wiederherstellung, Integrität des Hosters. Weniger Befunde allein belegen keine Behebung. Es wurde nichts aktualisiert.")
 	} else {
 		fmt.Fprintln(&b, "\nNot covered: host-wide SSH/MFA, external reachability, offsite backup/restore, provider integrity. Fewer findings alone do not prove remediation. No updates were installed.")
 	}
