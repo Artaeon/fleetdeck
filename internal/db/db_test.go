@@ -984,3 +984,27 @@ func TestCheckIntegrityValidDB(t *testing.T) {
 		t.Errorf("integrity check should pass on valid populated database: %v", err)
 	}
 }
+
+func TestProjectWithNullableRepositoryRemainsRestorable(t *testing.T) {
+	database := newTestDB(t)
+	if _, err := database.conn.Exec("INSERT INTO projects(id,name,domain,linux_user,project_path) VALUES('legacy','legacy','legacy.example.test','legacy','/var/legacy')"); err != nil {
+		t.Fatal(err)
+	}
+	byName, err := database.GetProject("legacy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID, err := database.GetProjectByID("legacy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	all, err := database.ListProjects()
+	if err != nil || len(all) != 1 {
+		t.Fatalf("list projects: %v, %v", all, err)
+	}
+	for _, project := range []*Project{byName, byID, all[0]} {
+		if project.ID != "legacy" || project.GitHubRepo != "" {
+			t.Fatalf("unexpected imported project %+v", project)
+		}
+	}
+}

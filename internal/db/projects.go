@@ -30,11 +30,15 @@ func (db *DB) CreateProject(p *Project) error {
 	return err
 }
 
+// Imported and older registries can contain SQL NULL for optional metadata.
+const projectSelect = `SELECT id, name, domain, COALESCE(github_repo, ''), linux_user, project_path,
+ COALESCE(template, 'custom'), COALESCE(status, 'created'), COALESCE(source, 'created'),
+ COALESCE(server_id, ''), COALESCE(branch_mappings, ''), created_at, updated_at FROM projects`
+
 func (db *DB) GetProject(name string) (*Project, error) {
 	p := &Project{}
 	err := db.conn.QueryRow(
-		`SELECT id, name, domain, github_repo, linux_user, project_path, template, status, COALESCE(source, 'created'), COALESCE(server_id, ''), COALESCE(branch_mappings, ''), created_at, updated_at
-		 FROM projects WHERE name = ?`, name,
+		projectSelect+` WHERE name = ?`, name,
 	).Scan(&p.ID, &p.Name, &p.Domain, &p.GitHubRepo, &p.LinuxUser, &p.ProjectPath, &p.Template, &p.Status, &p.Source, &p.ServerID, &p.BranchMappings, &p.CreatedAt, &p.UpdatedAt)
 	if err == sql.ErrNoRows {
 		return nil, fmt.Errorf("project %q not found", name)
@@ -45,8 +49,7 @@ func (db *DB) GetProject(name string) (*Project, error) {
 func (db *DB) GetProjectByID(id string) (*Project, error) {
 	p := &Project{}
 	err := db.conn.QueryRow(
-		`SELECT id, name, domain, github_repo, linux_user, project_path, template, status, COALESCE(source, 'created'), COALESCE(server_id, ''), COALESCE(branch_mappings, ''), created_at, updated_at
-		 FROM projects WHERE id = ?`, id,
+		projectSelect+` WHERE id = ?`, id,
 	).Scan(&p.ID, &p.Name, &p.Domain, &p.GitHubRepo, &p.LinuxUser, &p.ProjectPath, &p.Template, &p.Status, &p.Source, &p.ServerID, &p.BranchMappings, &p.CreatedAt, &p.UpdatedAt)
 	if err == sql.ErrNoRows {
 		return nil, fmt.Errorf("project with id %q not found", id)
@@ -56,8 +59,7 @@ func (db *DB) GetProjectByID(id string) (*Project, error) {
 
 func (db *DB) ListProjects() ([]*Project, error) {
 	rows, err := db.conn.Query(
-		`SELECT id, name, domain, github_repo, linux_user, project_path, template, status, COALESCE(source, 'created'), COALESCE(server_id, ''), COALESCE(branch_mappings, ''), created_at, updated_at
-		 FROM projects ORDER BY created_at DESC`,
+		projectSelect + ` ORDER BY created_at DESC`,
 	)
 	if err != nil {
 		return nil, err
