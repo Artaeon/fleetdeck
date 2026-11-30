@@ -30,27 +30,16 @@ func Summarize(state *MonitorState, now time.Time) ([]CheckSummary, error) {
 		seen[target.Name] = true
 		item := CheckSummary{Name: target.Name, Status: "unknown", Detail: "No completed check yet."}
 		result, exists := state.Results[target.Name]
-		if !exists || result.CheckedAt.IsZero() {
+		if !exists || result.CheckedAt.IsZero() || result.Target.Name != target.Name || probeIdentity(result.Target) != probeIdentity(target) {
 			summaries = append(summaries, item)
 			continue
 		}
 		item.CheckedAt = &result.CheckedAt
 		item.StatusCode = result.StatusCode
 		item.ResponseTimeMS = result.ResponseTime.Milliseconds()
-		interval, timeout := target.Interval, target.Timeout
-		if interval <= 0 {
-			interval = 30 * time.Second
-		}
-		if timeout <= 0 {
-			timeout = 10 * time.Second
-		}
-		// Bound arithmetic when reading an operator-owned but potentially corrupt file.
-		if interval > 24*time.Hour || timeout > time.Hour {
-			return nil, fmt.Errorf("invalid monitoring timing")
-		}
-		staleAfter := 3*interval + timeout
-		if staleAfter < time.Minute {
-			staleAfter = time.Minute
+		staleAfter, err := staleThreshold(target)
+		if err != nil {
+			return nil, err
 		}
 		switch {
 		case result.CheckedAt.After(now.Add(time.Minute)):
@@ -66,7 +55,9 @@ func Summarize(state *MonitorState, now time.Time) ([]CheckSummary, error) {
 				item.Detail = "Expected HTTP response received."
 			default:
 				item.Detail = "Unexpected HTTP response."
-				if result.Error != "" || result.StatusCode == 0 {
+				if result.FailureKind == FailureReadiness {
+					item.Detail = "Application readiness was not confirmed."
+				} else if result.Error != "" || result.StatusCode == 0 {
 					item.Detail = "Request failed. Inspect the private monitor state for details."
 				}
 			}
@@ -75,4 +66,18 @@ func Summarize(state *MonitorState, now time.Time) ([]CheckSummary, error) {
 	}
 	sort.Slice(summaries, func(i, j int) bool { return summaries[i].Name < summaries[j].Name })
 	return summaries, nil
+}
+
+func staleThreshold(t Target) (time.Duration, error) {
+	interval, timeout := t.Interval, t.Timeout
+	if interval <= 0 {
+		interval = 30 * time.Second
+	}
+	if timeout <= 0 {
+		timeout = 10 * time.Second
+	}
+	if interval > 24*time.Hour || timeout > time.Hour {
+		return 0, fmt.Errorf("invalid monitoring timing")
+	}
+	return max(time.Minute, 3*interval+timeout), nil
 }

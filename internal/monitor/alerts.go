@@ -28,8 +28,10 @@ type Alert struct {
 
 // targetState tracks consecutive check outcomes for a single target.
 type targetState struct {
-	Incident            string `json:"incident,omitempty"`
-	ProbeIdentity       string `json:"probe_identity,omitempty"`
+	LastObserved        *time.Time `json:"last_observed,omitempty"`
+	OpenedAt            *time.Time `json:"opened_at,omitempty"`
+	Incident            string     `json:"incident,omitempty"`
+	ProbeIdentity       string     `json:"probe_identity,omitempty"`
 	ConsecutiveFailures int
 	ConsecutiveStatus   int
 	PendingStatus       string
@@ -70,9 +72,22 @@ func (am *AlertManager) Process(result CheckResult) error {
 	}
 	previous := cloneAlertStates(am.states)
 	pending := len(am.outbox.state.Pending)
+	history := am.outbox.state.History
+	prior := am.states[result.Target.Name]
+	if prior != nil && prior.ProbeIdentity == probeIdentity(result.Target) && prior.LastObserved != nil && result.Notification == nil {
+		allowance, err := staleThreshold(result.Target)
+		if err == nil && result.CheckedAt.Sub(*prior.LastObserved) > allowance {
+			am.outbox.state.History = history.withGap(ObservationGap{Target: result.Target.Name, From: prior.LastObserved.Add(allowance), Until: result.CheckedAt.UTC()})
+		}
+	}
 	am.process(result)
+	if result.Notification == nil && !result.CheckedAt.IsZero() {
+		at := result.CheckedAt.UTC()
+		am.states[result.Target.Name].LastObserved = &at
+	}
 	if err := am.saveOutbox(); err != nil {
 		am.states = previous
+		am.outbox.state.History = history
 		am.outbox.state.Pending = am.outbox.state.Pending[:pending]
 		return err
 	}
@@ -93,6 +108,9 @@ func (am *AlertManager) process(result CheckResult) {
 	if status == "healthy" {
 		wasUnhealthy := state.AlertedStatus != ""
 		incident := state.Incident
+		if wasUnhealthy {
+			am.recordTransition(result, state, "recovered")
+		}
 		*state = targetState{ProbeIdentity: identity}
 
 		if wasUnhealthy {
@@ -124,11 +142,18 @@ func (am *AlertManager) process(result CheckResult) {
 	// stable new diagnosis before changing its severity, to avoid flapping.
 	if state.ConsecutiveFailures >= am.failureThreshold && state.AlertedStatus != status &&
 		(state.AlertedStatus == "" || state.ConsecutiveStatus >= am.failureThreshold) {
+		kind := "changed"
+		if state.AlertedStatus == "" {
+			kind = "opened"
+			at := result.CheckedAt.UTC()
+			state.OpenedAt = &at
+		}
 		if state.Incident == "" {
-			sum := sha256.Sum256([]byte(identity + "/" + result.CheckedAt.UTC().Format(time.RFC3339Nano)))
+			sum := sha256.Sum256([]byte(result.Target.Name + "/" + identity + "/" + result.CheckedAt.UTC().Format(time.RFC3339Nano)))
 			state.Incident = fmt.Sprintf("FD-%x", sum[:6])
 		}
 		state.AlertedStatus = status
+		am.recordTransition(result, state, kind)
 		if status == "blocked" {
 			am.sendResult(result, Alert{
 				Incident:  state.Incident,
@@ -142,7 +167,9 @@ func (am *AlertManager) process(result CheckResult) {
 		}
 
 		errMsg := result.Error
-		if errMsg != "" {
+		if result.FailureKind == FailureReadiness {
+			errMsg = "application readiness was not confirmed"
+		} else if errMsg != "" {
 			// Transport errors may contain a target URL, redirect token or headers.
 			// Keep diagnostic detail local; external channels receive a fixed cause.
 			errMsg = "health request failed; inspect the private monitor state"
@@ -183,6 +210,14 @@ func probeIdentity(target Target) string {
 		URL, Method string
 		Status      int
 	}{target.URL, method, status})
+	// Preserve existing identities for probes with their original status-only contract.
+	projectBinding := target.Project
+	if projectBinding == target.Name {
+		projectBinding = ""
+	}
+	if target.RequireJSONTrue != "" || projectBinding != "" {
+		data, _ = json.Marshal([]string{string(data), projectBinding, target.RequireJSONTrue})
+	}
 	return fmt.Sprintf("%x", sha256.Sum256(data))
 }
 

@@ -263,3 +263,29 @@ in the future are **unknown**. Missing, invalid or oversized state files show an
 unavailable state instead of an empty healthy overview. The UI refreshes every
 15 seconds and clears prior results if that refresh fails. This is the local
 monitor's last observation, not historical uptime or a multi-server control plane.
+
+## Investigate a monitored application incident
+
+Open **Monitoring** in the host admin dashboard. The timeline keeps the incident ID across the first alert, changes of diagnosis and the first successful check. Each event shows the target, timestamp, HTTP result, type of check and configured owner. Open incidents at the snapshot time remain visible even when their first event has been evicted or is outside the displayed week. A blocked browser challenge leaves application health unknown.
+
+For a service-operated readiness endpoint, the target configuration can bind a FleetDeck project and an owner alias to an explicit check. Use a public-facing read-only endpoint which performs the checks appropriate for that application and returns a non-sensitive response.
+
+```json
+[{"name":"booking-readiness","project":"calendar","owner":"booking-ops","url":"https://calendar.example.test/ready","expected_status":200,"require_json_true":"ready"}]
+```
+
+This probe requires the selected top-level JSON boolean to be true in a successful response of at most 64 KiB. A redirect, an HTML login page, a missing field or a string value fails the check. The response body stays out of monitoring state and alerts. The application defines what its readiness result measures. Confirming a new booking requires an application test that actually creates and reads it. Existing status-only targets keep their HTTP contract. Changing a readiness field starts a new probe identity. Registry-based `monitor start` binds its project automatically. For a custom targets file, set `project` explicitly to enable registry details.
+
+Select an incident ID for a bound project to see the most recent retained deployment start and backup source timestamp at or before detection. Later entries are excluded; pruned records are unavailable. A backup record alone gives no proof it was available offsite or restored successfully. An administrator can acknowledge the incident and record a completed rollback, restore or traffic switch. FleetDeck stores the authenticated OIDC subject or the shared `admin-token` identity. Repeating a milestone with the same identity preserves its first timestamp. These records document the operator's account; automatic recovery requires a successful probe.
+
+Read a JSON report from the existing private monitoring snapshot:
+
+```sh
+fleetdeck monitor incidents --period day --timezone Europe/Vienna --state-file /private/monitor.json
+fleetdeck monitor incidents --period week --timezone Europe/Vienna --state-file /private/monitor.json
+fleetdeck monitor incidents --incident FD-112233aabbcc --state-file /private/monitor.json --registry /private/fleetdeck.db
+```
+
+Day covers the previous completed local calendar date. Week covers seven completed local dates. A report lists recorded openings, recoveries, transitions, gaps and the incidents open at the snapshot time. Read the snapshot timestamp before acting. A gap begins when a probe result expires and ends at the next observation, or at the snapshot time for a target still stale. Configured schedules, freshly added or removed targets, and clock changes can limit the evidence. Counts describe observed events; a continuous availability percentage requires separate measurement.
+
+The private alert checkpoint retains up to 256 transitions and 128 gaps. The monitor publishes their redacted projection alongside its health snapshot. Eviction and the start of recording limit report coverage. Older snapshots with no history show it as unavailable. Pending notifications retain precedence when the alert state approaches its size limit. The daily and weekly security briefings continue to use security watcher observations. The incident reports are available on demand.

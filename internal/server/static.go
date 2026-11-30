@@ -951,6 +951,7 @@ const appJS = `
     }
 
     function closePanel() {
+        incidentRequest++;
         var panel = document.getElementById('slide-panel');
         panel.classList.remove('open');
         setTimeout(function() { panel.classList.add('hidden'); }, 300);
@@ -1084,6 +1085,8 @@ const appJS = `
         var el = event.target.closest('[data-action]');
         if (!el) return;
         switch (el.dataset.action) {
+            case 'incidentContext': openIncident(el.dataset.incident); break;
+            case 'recordIncident': openIncident(el.dataset.incident, el.dataset.milestone); break;
             case 'openProject': location.hash = '#/project/' + el.dataset.name; break;
             case 'closeModal': window.__closeModal(); break;
             case 'closePanel': window.__closePanel(); break;
@@ -1233,6 +1236,67 @@ const appJS = `
         setBody(html);
     }
 
+    var incidentRequest = 0;
+    function openIncident(id, milestone) {
+        var request = ++incidentRequest;
+        var path = '/api/monitor/incidents/' + encodeURIComponent(id);
+        api(milestone ? 'POST' : 'GET', milestone ? path + '/record/' + encodeURIComponent(milestone) : path).then(function(data) {
+            if (request !== incidentRequest || location.hash !== '#/monitoring') return;
+            function entry(label, row) {
+                return '<p>' + label + '<br>' + (row ? '<code>' + escapeHTML(row.id) + '</code> &middot; ' + escapeHTML(new Date(row.at).toLocaleString()) : 'No retained record') + '</p>';
+            }
+            var html = '<h3>At incident opening</h3>' + entry('Last deployment started', data.last_deployment_started) + entry('Last backup by source timestamp', data.last_backup_recorded);
+            html += '<h3>Operator milestones</h3>';
+            var labels = {acknowledged:'Acknowledged',rollback_performed:'Rollback performed',restore_performed:'Restore performed',traffic_switched:'Traffic switched'};
+            (data.operator_actions || []).forEach(function(a) {
+                html += '<p>' + escapeHTML(labels[a.kind]) + ' &middot; ' + escapeHTML(a.actor) + '<br>' + escapeHTML(new Date(a.at).toLocaleString()) + '</p>';
+            });
+            if (!data.operator_actions || !data.operator_actions.length) html += '<p>No milestones recorded.</p>';
+            html += '<p class="text-secondary">Record an acknowledgement or an action you have already completed.</p>';
+            Object.keys(labels).forEach(function(kind) {
+                var label = kind === 'acknowledged' ? 'Acknowledge incident' : 'Record ' + labels[kind].toLowerCase();
+                html += '<button type="button" class="btn btn-secondary btn-sm" data-action="recordIncident" data-incident="' + escapeHTML(id) +
+                    '" data-milestone="' + kind + '">' + label + '</button> ';
+            });
+            openPanel(id, html);
+        }).catch(function() { if (request === incidentRequest && location.hash === '#/monitoring') toast('Incident context or requested milestone unavailable.', 'error'); });
+    }
+
+    function incidentLink(p) {
+        return (p.project && p.opened_at ?
+                '<button type="button" class="btn btn-ghost btn-sm" data-action="incidentContext" data-incident="' + escapeHTML(p.incident) + '">' + escapeHTML(p.incident) + '</button>' :
+                '<code>' + escapeHTML(p.incident) + '</code>');
+    }
+
+    function incidentTimeline(report) {
+        var title = '<h2 class="mt-24">Incident history</h2>';
+        if (!report || report.coverage === 'unavailable') return title + '<p class="text-secondary">Incident history is unavailable for this snapshot.</p>';
+        var events = report.events || [];
+        var html = title + '<p class="text-secondary">Seven days ending ' + escapeHTML(new Date(report.snapshot_at).toLocaleString()) +
+            ' &middot; ' + escapeHTML(String(report.opened)) + ' opened &middot; ' + escapeHTML(String(report.recovered)) + ' probe recoveries</p>';
+        if (report.coverage === 'partial') html += '<p class="text-yellow">Only part of this period has recorded history.</p>';
+        (report.observed_gaps || []).forEach(function(g) {
+            html += '<p class="text-yellow">' + escapeHTML(g.target) + ' &middot; Observation gap from ' +
+                escapeHTML(new Date(g.from).toLocaleString()) + ' to ' + escapeHTML(new Date(g.until_exclusive).toLocaleString()) + '</p>';
+        });
+        var open = report.open_at_snapshot || [];
+        if (open.length) {
+            html += '<h3>Open at snapshot</h3><ul>';
+            open.forEach(function(p) { html += '<li>' + escapeHTML(p.target) + ' &middot; ' + incidentLink(p) + '</li>'; });
+            html += '</ul>';
+        }
+        if (!events.length) return html + '<p>No transitions recorded in this period.</p>';
+        html += '<div class="table-wrap" style="overflow-x:auto"><table><thead><tr><th>Observed</th><th>Target / incident</th><th>Transition</th><th>Evidence</th><th>Owner</th></tr></thead><tbody>';
+        events.slice().reverse().forEach(function(e) {
+            var labels = {opened:'Opened',changed:'Diagnosis changed',recovered:'Probe recovered'};
+            var detail = e.evidence === 'json_readiness' ? 'JSON readiness' : 'HTTP status';
+            html += '<tr><td>' + escapeHTML(new Date(e.at).toLocaleString()) + '</td><td>' + escapeHTML(e.target) + '<br>' + incidentLink(e) + '</td><td>' +
+                escapeHTML(labels[e.kind] || e.kind) + ' &middot; ' + escapeHTML(e.status) + '</td><td>' + escapeHTML(detail) +
+                ' &middot; ' + escapeHTML(e.http_status ? String(e.http_status) : 'No response') + '</td><td>' + escapeHTML(e.owner || 'Unassigned') + '</td></tr>';
+        });
+        return html + '</tbody></table></div>';
+    }
+
     function renderMonitoring() {
         setHeader('Monitoring');
         showLoading();
@@ -1245,7 +1309,7 @@ const appJS = `
                 }
                 var targets = data.targets || [];
                 if (!targets.length) {
-                    setBody('<div class="empty-state"><h3>No checks available</h3><p>Application health is unknown until monitoring targets are configured and checked.</p></div>');
+                    setBody('<div class="empty-state"><h3>No checks available</h3><p>Application health is unknown until monitoring targets are configured and checked.</p></div>' + incidentTimeline(data.incidents));
                     return;
                 }
                 var counts = {healthy: 0, unhealthy: 0, blocked: 0, unknown: 0};
@@ -1269,7 +1333,7 @@ const appJS = `
                     html += '</article>';
                 });
                 html += '</div><p class="text-secondary mt-24">These checks do not establish whole-server uptime. Use an independent observer for complete host outages.</p>';
-                setBody(html);
+                setBody(html + incidentTimeline(data.incidents));
             }).catch(function() {
                 if (location.hash === '#/monitoring') showError('Monitoring data is unavailable. Current health is unknown.');
             });

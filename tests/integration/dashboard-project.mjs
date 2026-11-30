@@ -33,5 +33,19 @@ try {
   await page.getByText('calendar-app',{exact:true}).waitFor();
   await page.waitForResponse(r=>r.url().endsWith('/calendar/health'),{timeout:16000});
   assert.equal(await page.locator('#tab-health.active').count(),1);
+  await page.goto(origin + '/#/monitoring');
+  await page.getByRole('heading',{name:'Incident history'}).waitFor();
+  await page.getByRole('button',{name:'FD-112233aabbcc'}).first().click();
+  const panel = page.locator('#slide-panel');
+  await panel.getByText('fixture-deploy',{exact:true}).waitFor();
+  await panel.getByText('fixture-backup',{exact:true}).waitFor();
+  await panel.getByRole('button',{name:'Acknowledge incident'}).click();
+  await panel.getByText(/Acknowledged.*admin-token/).waitFor();
+  await panel.getByRole('button',{name:'Record rollback performed'}).click();
+  await panel.getByText(/Rollback performed.*admin-token/).waitFor();
+  await page.reload();
+  await page.getByRole('heading',{name:'Open at snapshot'}).waitFor();
+  await page.getByRole('button',{name:'FD-112233aabbcc'}).first().click();
+  await panel.getByText(/Rollback performed.*admin-token/).waitFor();
   assert.deepEqual(errors,[]);
 } finally {await browser.close();}

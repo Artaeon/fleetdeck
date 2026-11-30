@@ -40,12 +40,13 @@ Examples:
   fleetdeck monitor start --all --webhook https://hooks.example.com/xxx`,
 	Args: cobra.ArbitraryArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		interval, _ := cmd.Flags().GetDuration("interval")
-		timeout, _ := cmd.Flags().GetDuration("timeout")
+		interval, timeout, threshold, err := monitorTiming(cmd)
+		if err != nil {
+			return err
+		}
 		webhookURL, _ := cmd.Flags().GetString("webhook")
 		slackURL, _ := cmd.Flags().GetString("slack")
 		discordURL, _ := cmd.Flags().GetString("discord")
-		threshold, _ := cmd.Flags().GetInt("threshold")
 		all, _ := cmd.Flags().GetBool("all")
 		targetsFile, _ := cmd.Flags().GetString("targets-file")
 
@@ -101,6 +102,7 @@ Examples:
 		for _, proj := range projects {
 			targets = append(targets, monitor.Target{
 				Name:           proj.Name,
+				Project:        proj.Name,
 				URL:            fmt.Sprintf("https://%s", proj.Domain),
 				Method:         "GET",
 				ExpectedStatus: 200,
@@ -275,6 +277,31 @@ var monitorCheckCmd = &cobra.Command{
 		}
 		return nil
 	},
+}
+
+func monitorTiming(cmd *cobra.Command) (time.Duration, time.Duration, int, error) {
+	duration := func(flag, configured string) (time.Duration, error) {
+		if cmd.Flags().Changed(flag) || configured == "" {
+			return cmd.Flags().GetDuration(flag)
+		}
+		return time.ParseDuration(configured)
+	}
+	interval, err := duration("interval", cfg.Monitoring.Interval)
+	if err != nil || interval <= 0 || interval > 24*time.Hour {
+		return 0, 0, 0, fmt.Errorf("monitor interval must be positive and at most 24h")
+	}
+	timeout, err := duration("timeout", cfg.Monitoring.Timeout)
+	if err != nil || timeout <= 0 || timeout > time.Hour {
+		return 0, 0, 0, fmt.Errorf("monitor timeout must be positive and at most 1h")
+	}
+	threshold := cfg.Monitoring.Threshold
+	if cmd.Flags().Changed("threshold") {
+		threshold, _ = cmd.Flags().GetInt("threshold")
+	}
+	if threshold < 1 {
+		return 0, 0, 0, fmt.Errorf("failure threshold must be positive")
+	}
+	return interval, timeout, threshold, nil
 }
 
 func init() {

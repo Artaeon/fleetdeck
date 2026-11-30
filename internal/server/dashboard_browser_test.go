@@ -19,6 +19,7 @@ func TestDashboardProjectBrowser(t *testing.T) {
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	srv, _ := setupAuthTestServer(t)
+	setupIncidentFixture(t, srv)
 	token, err := GenerateAPIToken()
 	if err != nil {
 		t.Fatal(err)

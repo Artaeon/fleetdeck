@@ -8,6 +8,8 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/fleetdeck/fleetdeck/internal/project"
 )
 
 // LoadTargets reads an operator-owned list for private health routes and public
@@ -19,9 +21,12 @@ func LoadTargets(path string, interval, timeout time.Duration) ([]Target, error)
 	}
 	defer f.Close()
 	var entries []struct {
-		Name           string `json:"name"`
-		URL            string `json:"url"`
-		ExpectedStatus int    `json:"expected_status"`
+		Project         string `json:"project"`
+		Owner           string `json:"owner"`
+		RequireJSONTrue string `json:"require_json_true"`
+		Name            string `json:"name"`
+		URL             string `json:"url"`
+		ExpectedStatus  int    `json:"expected_status"`
 	}
 	decoder := json.NewDecoder(io.LimitReader(f, 65537))
 	decoder.DisallowUnknownFields()
@@ -45,13 +50,25 @@ func LoadTargets(path string, interval, timeout time.Duration) ([]Target, error)
 			return nil, fmt.Errorf("monitoring target names must be unique and nonempty")
 		}
 		seen[entry.Name] = true
+		if entry.Project != "" && project.ValidateName(entry.Project) != nil {
+			return nil, fmt.Errorf("invalid monitoring project")
+		}
+		if entry.Owner != "" && !channelName.MatchString(entry.Owner) {
+			return nil, fmt.Errorf("invalid monitoring owner alias")
+		}
+		if entry.RequireJSONTrue != "" && !channelName.MatchString(entry.RequireJSONTrue) {
+			return nil, fmt.Errorf("invalid readiness field name")
+		}
 		if entry.ExpectedStatus == 0 {
 			entry.ExpectedStatus = 200
+		}
+		if entry.RequireJSONTrue != "" && (entry.ExpectedStatus < 200 || entry.ExpectedStatus >= 300) {
+			return nil, fmt.Errorf("JSON readiness requires a successful HTTP status")
 		}
 		if entry.ExpectedStatus < 100 || entry.ExpectedStatus > 599 {
 			return nil, fmt.Errorf("invalid expected HTTP status")
 		}
-		targets = append(targets, Target{Name: entry.Name, URL: entry.URL, Method: "GET", ExpectedStatus: entry.ExpectedStatus, Interval: interval, Timeout: timeout})
+		targets = append(targets, Target{Project: entry.Project, Owner: entry.Owner, RequireJSONTrue: entry.RequireJSONTrue, Name: entry.Name, URL: entry.URL, Method: "GET", ExpectedStatus: entry.ExpectedStatus, Interval: interval, Timeout: timeout})
 	}
 	return targets, nil
 }

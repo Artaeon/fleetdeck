@@ -341,6 +341,11 @@ func (db *DB) migrate() error {
 			started_at DATETIME DEFAULT CURRENT_TIMESTAMP,
 			finished_at DATETIME
 		)`,
+		`CREATE TABLE IF NOT EXISTS incident_actions (
+   project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+   incident TEXT NOT NULL, kind TEXT NOT NULL, actor TEXT NOT NULL, at DATETIME NOT NULL,
+   PRIMARY KEY(project_id, incident, kind, actor)
+  )`,
 		`CREATE TABLE IF NOT EXISTS project_runtime_evidence (project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE, evidence TEXT NOT NULL)`,
 		`CREATE TABLE IF NOT EXISTS release_jobs (
 			idempotency_key TEXT PRIMARY KEY,
