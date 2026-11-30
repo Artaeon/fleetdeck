@@ -45,11 +45,11 @@ func CaptureObserver(path, label string, input io.Reader, now time.Time) error {
 	}
 	defer lock.Release()
 	var state observerRecord
-	err = deliverystate.Read(path, &state, 128<<10)
+	err = deliverystate.Read(path, &state, 256<<10)
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
-	if err == nil && (state.Version != 1 || state.Host != label || len(state.History) > 56 || state.Fetched.After(snap.GeneratedAt)) {
+	if err == nil && (state.Version != 1 || state.Host != label || len(state.History) > securitywatch.ObservationLimit || state.Fetched.After(snap.GeneratedAt)) {
 		return errors.New("changed observer identity, history or clock")
 	}
 	state.Version = 1
@@ -74,12 +74,12 @@ func CaptureObserver(path, label string, input io.Reader, now time.Time) error {
 		h := securitywatch.Observation{CheckedAt: s.CheckedAt.UTC(), Critical: critical, Warnings: warnings, Unknown: unknown}
 		if n := len(state.History); n == 0 || h.CheckedAt.After(state.History[n-1].CheckedAt) {
 			state.History = append(state.History, h)
-			if len(state.History) > 56 {
-				state.History = state.History[len(state.History)-56:]
+			if len(state.History) > securitywatch.ObservationLimit {
+				state.History = state.History[len(state.History)-securitywatch.ObservationLimit:]
 			}
 		}
 	}
-	return deliverystate.Write(path, state, 128<<10)
+	return deliverystate.Write(path, state, 256<<10)
 }
 
 func observerCounts(s fleet.Security) (critical, warnings, unknown int) {
@@ -101,7 +101,7 @@ func observerCounts(s fleet.Security) (critical, warnings, unknown int) {
 func observerNode(in Input, now time.Time, maxAge time.Duration) Node {
 	n := Node{Label: in.Label, Source: "observer", Status: "unknown", Unknown: 1, Actions: []string{"restore_observation"}}
 	var state observerRecord
-	if err := deliverystate.Read(in.Path, &state, 128<<10); err != nil || state.Version != 1 || state.Host != in.Label || len(state.History) > 56 {
+	if err := deliverystate.Read(in.Path, &state, 256<<10); err != nil || state.Version != 1 || state.Host != in.Label || len(state.History) > securitywatch.ObservationLimit {
 		return n
 	}
 	n.history = state.History

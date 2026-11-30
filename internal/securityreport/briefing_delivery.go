@@ -29,6 +29,9 @@ func (s *deliveryState) bindSchedule(cfg Schedule) error {
 }
 
 func briefingTitle(edition string, de bool) string {
+	if edition == "monthly" {
+		return words(de, "Monthly security review", "Monatlicher Sicherheitsbericht")
+	}
 	if edition == "weekly" {
 		return words(de, "Weekly security review", "Wöchentlicher Sicherheitsbericht")
 	}
@@ -39,14 +42,14 @@ func (s deliveryState) validTitle(title string) bool {
 	if s.Version != 3 {
 		return title == "FleetDeck security report"
 	}
-	return title == briefingTitle(s.Edition, true) || title == briefingTitle(s.Edition, false)
+	return (s.Edition == "daily" && (title == "Daily security report" || title == "Täglicher Sicherheitsbericht")) || title == briefingTitle(s.Edition, true) || title == briefingTitle(s.Edition, false)
 }
 
 func (s deliveryState) validCheckpoint(c briefingCheckpoint) bool {
 	if _, err := time.Parse(time.DateOnly, c.Period); err != nil {
 		return false
 	}
-	if s.Edition == "weekly" {
+	if s.Edition != "daily" {
 		return len(c.Evidence) == 0
 	}
 	labels := strings.Split(s.Labels, ",")
@@ -68,7 +71,7 @@ func (s deliveryState) validateBriefings() error {
 			return fmt.Errorf("unexpected calendar metadata in interval state")
 		}
 	} else {
-		if (s.Edition != "weekly" && s.Edition != "daily") || s.Schedule == "" || len(s.Checkpoints) > 32 {
+		if (s.Edition != "weekly" && s.Edition != "daily" && s.Edition != "monthly") || s.Schedule == "" || len(s.Checkpoints) > 32 {
 			return fmt.Errorf("invalid report schedule")
 		}
 		for _, c := range s.Checkpoints {
@@ -77,11 +80,22 @@ func (s deliveryState) validateBriefings() error {
 			}
 		}
 	}
+	if v := s.LastTelegram; v != nil && (s.Version != 3 || v.Edition != s.Edition || v.Counts == nil || !v.Valid()) {
+		return fmt.Errorf("invalid Telegram pin checkpoint")
+	}
 	for channel, p := range s.Pending {
 		if s.Version == 3 && !s.validCheckpoint(briefingCheckpoint{p.Period, p.Evidence}) {
 			return fmt.Errorf("invalid queued period or evidence")
 		}
 		expect := s.Version == 3 && s.Edition == "weekly" && channel == "email"
+		if p.TelegramDocument {
+			if s.Version != 3 || channel != "telegram" || p.ArchiveRequired || p.TelegramMessageID < 0 || !p.Counts.Valid(p.Alert.Timestamp) {
+				return fmt.Errorf("invalid Telegram PDF state")
+			}
+			expect = true
+		} else if p.TelegramMessageID != 0 || p.Counts != nil {
+			return fmt.Errorf("unexpected Telegram message receipt")
+		}
 		if expect {
 			if monitor.ValidateReportPDF(p.PDF) != nil || fmt.Sprintf("%x", sha256.Sum256(p.PDF)) != p.PDFHash {
 				return fmt.Errorf("missing or damaged queued PDF")
@@ -103,7 +117,11 @@ func (s deliveryState) nextBriefing(name string, r Report, language string, cfg 
 	if r.GeneratedAt.Before(boundary) || last.Period == key || key < cfg.FirstDate {
 		return nil, nil, nil
 	}
-	item := pendingReport{Period: key}
+	item := pendingReport{Period: key, TelegramDocument: cfg.TelegramPDF && name == "telegram"}
+	if item.TelegramDocument {
+		scanned, critical, warnings, unknown := r.currentCounts()
+		item.Counts = &monitor.TelegramCounts{AsOf: r.GeneratedAt, Hosts: len(r.Nodes), Scanned: scanned, Critical: critical, Warnings: warnings, Unknown: unknown}
+	}
 	var changes map[string]bool
 	if cfg.Edition == "daily" {
 		item.Evidence = r.materialState()
@@ -116,20 +134,28 @@ func (s deliveryState) nextBriefing(name string, r Report, language string, cfg 
 				changes[n.Label] = true
 			}
 		}
-		if len(changes) == 0 {
+		if len(changes) == 0 && !item.TelegramDocument {
 			return nil, &briefingCheckpoint{key, item.Evidence}, nil
 		}
 	}
-	item.Alert = monitor.Alert{Level: r.Level(), Title: briefingTitle(cfg.Edition, language == "de"), Message: r.briefingText(cfg, language, changes), Target: "fleet", Timestamp: r.GeneratedAt.UTC()}
-	if cfg.Edition == "weekly" && name == "email" {
-		pdf, err := r.WeeklyPDF(cfg, language)
+	title := briefingTitle(cfg.Edition, language == "de")
+	if item.TelegramDocument && cfg.Edition == "daily" {
+		title = words(language == "de", "Daily security report", "Täglicher Sicherheitsbericht")
+		changes = nil
+	}
+	if !item.TelegramDocument {
+		cfg.TelegramPDF = false
+	}
+	item.Alert = monitor.Alert{Level: r.Level(), Title: title, Message: r.briefingText(cfg, language, changes), Target: "fleet", Timestamp: r.GeneratedAt.UTC()}
+	if (cfg.Edition == "weekly" && name == "email") || item.TelegramDocument {
+		pdf, err := r.CalendarPDF(cfg, language)
 		if err != nil {
 			return nil, nil, err
 		}
 		if err = monitor.ValidateReportPDF(pdf); err != nil {
 			return nil, nil, err
 		}
-		item.ArchiveRequired = cfg.ArchiveDir != ""
+		item.ArchiveRequired = name == "email" && cfg.ArchiveDir != ""
 		item.PDF = pdf
 		item.PDFHash = fmt.Sprintf("%x", sha256.Sum256(pdf))
 	}

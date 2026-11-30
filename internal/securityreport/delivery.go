@@ -14,27 +14,31 @@ import (
 )
 
 type pendingReport struct {
-	QueuedAt        time.Time         `json:"queued_at"`
-	Destination     string            `json:"destination"`
-	Alert           monitor.Alert     `json:"alert"`
-	Period          string            `json:"period,omitempty"`
-	Evidence        map[string]string `json:"evidence,omitempty"`
-	PDF             []byte            `json:"pdf,omitempty"`
-	ArchiveRequired bool              `json:"archive_required,omitempty"`
-	PDFHash         string            `json:"pdf_sha256,omitempty"`
+	Counts            *monitor.TelegramCounts `json:"telegram_counts,omitempty"`
+	TelegramDocument  bool                    `json:"telegram_document,omitempty"`
+	TelegramMessageID int64                   `json:"telegram_message_id,omitempty"`
+	QueuedAt          time.Time               `json:"queued_at"`
+	Destination       string                  `json:"destination"`
+	Alert             monitor.Alert           `json:"alert"`
+	Period            string                  `json:"period,omitempty"`
+	Evidence          map[string]string       `json:"evidence,omitempty"`
+	PDF               []byte                  `json:"pdf,omitempty"`
+	ArchiveRequired   bool                    `json:"archive_required,omitempty"`
+	PDFHash           string                  `json:"pdf_sha256,omitempty"`
 }
 type deliveryState struct {
-	Version     int                           `json:"version"`
-	EvaluatedAt time.Time                     `json:"evaluated_at,omitzero"`
-	Edition     string                        `json:"edition,omitempty"`
-	Schedule    string                        `json:"schedule,omitempty"`
-	Checkpoints map[string]briefingCheckpoint `json:"checkpoints,omitempty"`
-	Labels      string                        `json:"labels"`
-	Sent        map[string]time.Time          `json:"sent"`
-	Pending     map[string]pendingReport      `json:"pending"`
+	LastTelegram *monitor.TelegramView         `json:"last_telegram,omitempty"`
+	Version      int                           `json:"version"`
+	EvaluatedAt  time.Time                     `json:"evaluated_at,omitzero"`
+	Edition      string                        `json:"edition,omitempty"`
+	Schedule     string                        `json:"schedule,omitempty"`
+	Checkpoints  map[string]briefingCheckpoint `json:"checkpoints,omitempty"`
+	Labels       string                        `json:"labels"`
+	Sent         map[string]time.Time          `json:"sent"`
+	Pending      map[string]pendingReport      `json:"pending"`
 }
 
-const reportStateLimit = 1 << 20
+const reportStateLimit = 3 << 20
 
 func readState(path string) (deliveryState, error) {
 	var s deliveryState
@@ -101,6 +105,9 @@ func deliver(path string, r Report, language string, interval time.Duration, pro
 	current, err := monitor.BindProviders(providers)
 	if err != nil {
 		return err
+	}
+	if schedule != nil && schedule.TelegramPDF && current["telegram"] == "" {
+		return errors.New("Telegram PDF delivery requires an enrolled Telegram provider")
 	}
 	if err := deliverystate.PrivateDir(path); err != nil {
 		return err
@@ -215,7 +222,27 @@ func deliver(path string, r Report, language string, interval time.Duration, pro
 			return err
 		}
 		var sendErr error
-		if len(item.PDF) > 0 {
+		if item.TelegramDocument {
+			sender, ok := p.(interface {
+				SendDocument(monitor.Alert, []byte, string) (int64, error)
+				PinMessage(int64) error
+			})
+			if !ok {
+				return errors.New("Telegram report requires document and pin support")
+			}
+			if item.TelegramMessageID == 0 {
+				id, err := sender.SendDocument(item.Alert, item.PDF, "FleetDeck-"+s.Edition+"-"+item.Period+".pdf")
+				if err != nil || id <= 0 {
+					continue
+				}
+				item.TelegramMessageID = id
+				s.Pending[p.Name()] = item
+				if err := deliverystate.Write(path, s, reportStateLimit); err != nil {
+					return err
+				}
+			}
+			sendErr = sender.PinMessage(item.TelegramMessageID)
+		} else if len(item.PDF) > 0 {
 			if item.ArchiveRequired {
 				if schedule == nil || schedule.ArchiveDir == "" {
 					return errors.New("pending PDF requires its private archive")
@@ -240,9 +267,27 @@ func deliver(path string, r Report, language string, interval time.Duration, pro
 		if schedule != nil {
 			s.Checkpoints[p.Name()] = briefingCheckpoint{Period: item.Period, Evidence: item.Evidence}
 		}
+		if item.TelegramDocument {
+			s.LastTelegram = &monitor.TelegramView{Edition: s.Edition, Destination: item.Destination, Evaluated: r.GeneratedAt, Pinned: r.GeneratedAt, Counts: item.Counts}
+		}
 		s.Sent[p.Name()] = r.GeneratedAt
 		delete(s.Pending, p.Name())
 		if err := deliverystate.Write(path, s, reportStateLimit); err != nil {
+			return err
+		}
+	}
+	if schedule != nil && schedule.TelegramViewDir != "" {
+		dest := current["telegram"]
+		view := monitor.TelegramView{Edition: s.Edition, Destination: dest, Evaluated: s.EvaluatedAt}
+		if s.LastTelegram != nil && s.LastTelegram.Destination == dest {
+			view.Pinned = s.LastTelegram.Pinned
+			view.Counts = s.LastTelegram.Counts
+		}
+		if item, pending := s.Pending["telegram"]; pending {
+			view.Pending = true
+			view.AwaitingPin = item.TelegramMessageID > 0
+		}
+		if err := monitor.PublishTelegramView(schedule.TelegramViewDir, view); err != nil {
 			return err
 		}
 	}

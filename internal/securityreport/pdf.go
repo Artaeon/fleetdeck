@@ -70,11 +70,18 @@ func encodePDF(pages []*pdfPage) []byte {
 
 // WeeklyPDF separates the latest risk picture from dated historical evidence.
 func (r Report) WeeklyPDF(s Schedule, language string) ([]byte, error) {
+	if s.Edition != "weekly" {
+		return nil, fmt.Errorf("weekly edition required")
+	}
+	return r.CalendarPDF(s, language)
+}
+
+func (r Report) CalendarPDF(s Schedule, language string) ([]byte, error) {
 	if err := s.Validate(); err != nil {
 		return nil, err
 	}
-	if s.Edition != "weekly" || (language != "en" && language != "de") || len(r.Nodes) == 0 || len(r.Nodes) > 64 || r.GeneratedAt.IsZero() {
-		return nil, fmt.Errorf("weekly PDF requires a dated, bounded weekly report")
+	if (language != "en" && language != "de") || len(r.Nodes) == 0 || len(r.Nodes) > 64 || r.GeneratedAt.IsZero() {
+		return nil, fmt.Errorf("calendar PDF requires a dated, bounded report")
 	}
 	de := language == "de"
 	tr := func(en, german string) string { return words(de, en, german) }
@@ -92,7 +99,11 @@ func (r Report) WeeklyPDF(s Schedule, language string) ([]byte, error) {
 		p.rule(137)
 		return p
 	}
-	p := newPage(tr("Weekly security review", "Wöchentlicher Sicherheitsbericht"))
+	title := briefingTitle(s.Edition, de)
+	if s.Edition == "daily" {
+		title = tr("Daily security report", "Täglicher Sicherheitsbericht")
+	}
+	p := newPage(title)
 	scanned, critical, warnings, incomplete := r.currentCounts()
 	criticalText, warningText := fmt.Sprint(critical), fmt.Sprint(warnings)
 	if scanned == 0 {
@@ -141,14 +152,24 @@ func (r Report) WeeklyPDF(s Schedule, language string) ([]byte, error) {
 		p.text(42, y, 10, false, ink, tr("No current findings in the observed scope.", "Aktuell keine Befunde in den erfassten Prüfungen."))
 	}
 	p.rule(464)
-	p.text(42, 493, 15, true, ink, tr("Evidence over seven days", "Nachweise für sieben Tage"))
-	p.text(42, 514, 10, false, muted, fmt.Sprintf(tr("%d of %d possible host-days have an observation.", "Für %d von %d möglichen Host-Tagen liegt eine Beobachtung vor."), seen, 7*len(r.Nodes)))
+	p.text(42, 493, 15, true, ink, tr("Evidence in the reporting period", "Nachweise im Berichtszeitraum"))
+	p.text(42, 514, 10, false, muted, fmt.Sprintf(tr("%d of %d possible host-days have an observation.", "Für %d von %d möglichen Host-Tagen liegt eine Beobachtung vor."), seen, len(period.days)*len(r.Nodes)))
 	tableX := []int{42, 180, 288, 385, 476}
-	for i, v := range []string{tr("Day", "Datum"), tr("Hosts seen", "Hosts erfasst"), tr("Critical", "Kritisch"), tr("Warnings", "Hinweise"), tr("Incomplete", "Ungeklärt")} {
-		p.text(tableX[i], 548, 9, true, teal, v)
+	tableHeader := func(top int) {
+		for i, v := range []string{tr("Day", "Datum"), tr("Hosts seen", "Hosts erfasst"), tr("Critical", "Kritisch"), tr("Warnings", "Hinweise"), tr("Incomplete", "Ungeklärt")} {
+			p.text(tableX[i], top, 9, true, teal, v)
+		}
 	}
-	for i, d := range period.days {
-		y := 569 + i*24
+	tableHeader(548)
+	rowY, spacing := 569, 24
+	for _, d := range period.days {
+		if rowY > 733 {
+			p = newPage(tr("Daily observations", "Tagesnachweise"))
+			tableHeader(169)
+			rowY, spacing = 193, 23
+		}
+		y := rowY
+		rowY += spacing
 		p.rule(y + 7)
 		vals := []string{d.date.Format(time.DateOnly), fmt.Sprintf("%d / %d", d.observed, len(r.Nodes)), "–", "–", "–"}
 		if d.observed > 0 {
@@ -177,7 +198,7 @@ func (r Report) WeeklyPDF(s Schedule, language string) ([]byte, error) {
 				}
 			}
 			status := map[string]string{"checked": tr("checked", "geprüft"), "unknown": tr("unknown", "ungeklärt"), "attention": tr("attention", "Handlungsbedarf")}[n.Status]
-			p.text(42, y+17, 10, false, muted, fmt.Sprintf("%s  ·  %s  ·  %d / 7 %s", at, status, period.byHost[n.Label], tr("days", "Tage")))
+			p.text(42, y+17, 10, false, muted, fmt.Sprintf("%s  ·  %s  ·  %d / %d %s", at, status, period.byHost[n.Label], len(period.days), tr("days", "Tage")))
 			line := fmt.Sprintf(tr("%d critical  ·  %d findings / updates  ·  %d incomplete", "%d kritisch  ·  %d Hinweise / Updates  ·  %d ungeklärt"), n.Critical, n.Warnings, n.Unknown)
 			if n.evidence == "" {
 				line = fmt.Sprintf(tr("Scan findings unavailable  ·  %d incomplete checks", "Scanbefunde offen  ·  %d ungeklärte Prüfungen"), n.Unknown)

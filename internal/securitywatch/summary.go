@@ -10,6 +10,9 @@ type Observation struct {
 	Unknown   int       `json:"unknown"`
 }
 
+// ObservationLimit covers over 42 days at an hourly scan cadence.
+const ObservationLimit = 1024
+
 func (s *State) Record(report Report) {
 	if report.CheckedAt.IsZero() {
 		return
@@ -21,7 +24,7 @@ func (s *State) Record(report Report) {
 	s.Report = report
 	c, w, u := report.Counts()
 	s.History = append(s.History, Observation{report.CheckedAt, c, w, u})
-	if len(s.History) > 56 {
-		s.History = append([]Observation(nil), s.History[len(s.History)-56:]...)
+	if len(s.History) > ObservationLimit {
+		s.History = append([]Observation(nil), s.History[len(s.History)-ObservationLimit:]...)
 	}
 }

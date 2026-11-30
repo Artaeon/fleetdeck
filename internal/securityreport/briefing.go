@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -15,22 +16,27 @@ import (
 // Schedule uses local calendar boundaries, including clock changes. The scheduler
 // can retry every hour. Weekly evidence covers the seven *completed* local days.
 type Schedule struct {
-	FirstDate  string
-	ArchiveDir string
-	Edition    string
-	Location   *time.Location
-	Hour       int
-	Weekday    time.Weekday
+	TelegramViewDir string
+	TelegramPDF     bool
+	FirstDate       string
+	ArchiveDir      string
+	Edition         string
+	Location        *time.Location
+	Hour            int
+	Weekday         time.Weekday
 }
 
 func (s Schedule) Validate() error {
+	if s.TelegramViewDir != "" && (!s.TelegramPDF || !filepath.IsAbs(s.TelegramViewDir)) {
+		return fmt.Errorf("Telegram views require a PDF schedule and an absolute directory")
+	}
 	if s.FirstDate != "" {
 		if _, err := time.Parse(time.DateOnly, s.FirstDate); err != nil {
 			return fmt.Errorf("first delivery date must be YYYY-MM-DD")
 		}
 	}
-	if (s.Edition != "daily" && s.Edition != "weekly") || s.Location == nil || s.Hour < 0 || s.Hour > 23 || s.Weekday < time.Sunday || s.Weekday > time.Saturday {
-		return fmt.Errorf("provide a daily or weekly edition, timezone, weekday and hour (0–23)")
+	if (s.Edition != "daily" && s.Edition != "weekly" && s.Edition != "monthly") || s.Location == nil || s.Hour < 0 || s.Hour > 23 || s.Weekday < time.Sunday || s.Weekday > time.Saturday {
+		return fmt.Errorf("provide a daily, weekly or monthly edition, timezone, weekday and hour (0–23)")
 	}
 	return nil
 }
@@ -41,8 +47,22 @@ func (s Schedule) boundary(now time.Time) time.Time {
 	if s.Edition == "weekly" {
 		delta = (int(local.Weekday()) - int(s.Weekday) + 7) % 7
 	}
+	if s.Edition == "monthly" {
+		delta = local.Day() - 1
+	}
 	d := local.AddDate(0, 0, -delta)
 	return time.Date(d.Year(), d.Month(), d.Day(), s.Hour, 0, 0, 0, s.Location)
+}
+
+func previousPeriod(t time.Time, edition string) time.Time {
+	switch edition {
+	case "daily":
+		return t.AddDate(0, 0, -1)
+	case "monthly":
+		return t.AddDate(0, -1, 0)
+	default:
+		return t.AddDate(0, 0, -7)
+	}
 }
 
 type dayCounts struct {
@@ -59,10 +79,10 @@ type periodEvidence struct {
 func (r Report) period(s Schedule) periodEvidence {
 	end := s.boundary(r.GeneratedAt)
 	if end.After(r.GeneratedAt) {
-		end = end.AddDate(0, 0, -7)
+		end = previousPeriod(end, s.Edition)
 	}
 	end = time.Date(end.Year(), end.Month(), end.Day(), 0, 0, 0, 0, s.Location)
-	first := end.AddDate(0, 0, -7)
+	first := previousPeriod(end, s.Edition)
 	p := periodEvidence{first: first, end: end, byHost: map[string]int{}}
 	for d := first; d.Before(end); d = d.AddDate(0, 0, 1) {
 		p.days = append(p.days, dayCounts{date: d})
@@ -178,7 +198,7 @@ func (r Report) currentCounts() (scanned, critical, warnings, incomplete int) {
 func (r Report) briefingText(s Schedule, language string, changed map[string]bool) string {
 	de := language == "de"
 	var b strings.Builder
-	if s.Edition == "weekly" {
+	if s.Edition != "daily" || s.TelegramPDF {
 		p := r.period(s)
 		fmt.Fprintf(&b, "%s – %s (%s)\n", p.first.Format(time.DateOnly), p.end.AddDate(0, 0, -1).Format(time.DateOnly), s.Location)
 	} else {

@@ -1,8 +1,6 @@
 # Notifications and host activity
 
-Telegram is an outbound notification destination. It cannot approve SSH access,
-deploy code, run commands or read secrets. Bot chats are cloud conversations, not
-end-to-end encrypted secret chats. Use a private chat and neutral server labels.
+FleetDeck sends health alerts, SSH activity and scheduled reports to an enrolled Telegram chat. A separate optional reader answers three operational queries in a private chat. Telegram stores bot messages in its cloud. Choose a private destination and neutral host labels for the reports.
 
 ## Connect Telegram
 
@@ -18,7 +16,9 @@ Create a private JSON credential file outside all project repositories:
 ```json
 {
   "bot_token": "REPLACE_FROM_PASSWORD_MANAGER",
-  "chat_id": 123456789
+  "chat_id": 123456789,
+  "language": "de",
+  "timezone": "Europe/Vienna"
 }
 ```
 
@@ -26,8 +26,7 @@ Use mode `0600` (or `0400`). `chat_id` must be a nonzero
 number; negative IDs identify groups. Optional `message_thread_id` selects a
 forum topic. The destination is always the verified HTTPS Telegram Bot API;
 redirects are not followed. Tokens and response bodies never enter delivery
-errors. Messages use plain text, disable link previews and request content
-protection. That protection does not prevent recipients from copying information.
+errors. Cards show a severity marker, a bold title, the target, time and any incident ID. Telegram renders the remaining text literally. FleetDeck disables link previews and requests content protection. That protection does not prevent recipients from copying information.
 
 Configure the credential path, not its contents:
 
@@ -47,6 +46,26 @@ Use `RuntimeDirectoryMode=0700`; systemd removes these copies when the service s
 It sends health failures after the configured threshold and subsequent recoveries.
 Health transitions use the durable queue described below. Host audit events use
 the separate event relay. Neither is an independent external uptime observer.
+
+## Read-only commands in a private chat
+
+| Command | Response |
+| --- | --- |
+| `/status` | Scan coverage and aggregate findings from the most recently issued report with a confirmed pin. Includes its issue time and flags snapshots older than 26 hours. |
+| `/berichte` or `/reports` | Last confirmed pin and pending delivery for each edition. An evaluation older than two hours is marked overdue. |
+| `/hilfe`, `/help` or `/start` | Available commands. |
+
+Use a dedicated FleetDeck bot in the private chat. The Bot API token grants the holder the bot’s Telegram permissions, including posting and pinning. The local reader account only receives the summary files and its own cursor in addition to that credential. Run one reader per bot token. The reader uses Telegram long polling and requires a bot with no active webhook or competing poller. Enroll a numeric Telegram user ID in a direct conversation. FleetDeck verifies both the sender and the private chat against that same ID. It ignores group, forwarded, edited, stale and unrecognized commands, including commands with arguments. The service limits replies to one every three seconds and checkpoints updates before replying. If delivery of a reply fails, send the query again.
+
+1. Create a dedicated local account and the shared view directory on the reporting host. The example reporting service runs as root. If it uses a dedicated writer account, give that account ownership of this directory.
+
+   ```sh
+   sudo useradd --system --user-group --no-create-home --shell /usr/sbin/nologin fleetdeck-telegram-reader
+   sudo install -d -m 2750 -o root -g fleetdeck-telegram-reader /var/lib/fleetdeck-telegram-view
+   ```
+
+2. Enable PDF delivery and publish the count files from the scheduled reports. The reader only needs these group-readable summaries, its own cursor and its bot credential. Configure the same verified private bot and chat for both services. A destination change hides the old summaries. Group or channel report destinations cannot enroll a command reader for a different chat. [Report configuration](SECURITY_REPORTS.md#telegram-pdfs-and-pins)
+3. Set `TELEGRAM_READER_ID=123456789` to the verified private user's ID in a root-owned mode-0600 `/etc/fleetdeck/notifications/telegram-reader.env`. Install the sample unit, then run `systemctl daemon-reload` and `systemctl enable --now fleetdeck-telegram-commands.service`. It reads the root-owned JSON credential through systemd and needs zero supplementary journal, Docker or sudo groups. Its command handler has no shell, deployment or SSH approval operation. [Command reader service](../deploy/notifications/fleetdeck-telegram-commands.service)
 
 ## Durable health alerts
 
@@ -174,7 +193,7 @@ The relay includes:
 
 | Source | External notification |
 | --- | --- |
-| OpenSSH accepted login | `ssh.login.accepted` count |
+| OpenSSH accepted login | Number accepted, observed authentication methods and event time |
 | OpenSSH failed authentication or invalid account | `ssh.authentication.rejected` count |
 | FleetDeck audit action | Action name plus succeeded/failed count |
 | Other scheduled tools | Explicit `fleetdeck alert send` hook |
@@ -182,8 +201,7 @@ The relay includes:
 Only journal records with trusted `_UID=0` and the expected source identifiers are
 accepted. Custom non-root FleetDeck services need a separately reviewed source
 policy; they are not implicitly trusted. Counts describe log records, not unique
-people or network connections. OpenSSH logging controls which attempts are recorded;
-`LogLevel VERBOSE` can provide more public-key failure detail. The relay does not
+people or network connections. The relay uses the enrolled Telegram language by default. Set `--language de` on `alert watch` to select German explicitly. A key followed by a successful PAM challenge is labeled “zwei Schritte bestätigt” when the journal records both steps for the same SSH connection within five minutes. OpenSSH normally emits its partial public-key success at verbose log level. A final PAM entry by itself is labeled “erster Faktor unbelegt”. The entry does not identify the PAM module or prove a specific hardware token or TOTP method. The relay does not
 claim to detect every packet, exploit, root compromise or service outage.
 
 Records are summarized every 30 seconds in batches of up to 1,000. Raw log text,

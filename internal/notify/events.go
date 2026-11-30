@@ -15,6 +15,8 @@ import (
 )
 
 type JournalEntry struct {
+	Boot       string `json:"_BOOT_ID"`
+	PID        string `json:"_PID"`
 	Cursor     string `json:"__CURSOR"`
 	Realtime   string `json:"__REALTIME_TIMESTAMP"`
 	UID        string `json:"_UID"`
@@ -31,7 +33,7 @@ func Classify(entry JournalEntry) string {
 		return ""
 	}
 	switch entry.Identifier {
-	case "sshd", "sshd-session":
+	case "sshd", "sshd-session", "sshd-auth":
 		if strings.HasPrefix(entry.Message, "Accepted ") {
 			return "ssh.login.accepted"
 		}
@@ -56,11 +58,25 @@ func Classify(entry JournalEntry) string {
 }
 
 func Summarize(entries []JournalEntry, label string) *monitor.Alert {
+	return summarize(entries, label, "en", map[string]int64{})
+}
+
+func summarize(entries []JournalEntry, label, lang string, partial map[string]int64) *monitor.Alert {
+	tr := func(en, de string) string {
+		if lang == "de" {
+			return de
+		}
+		return en
+	}
+	methods := map[string]int{}
 	counts := map[string]int{}
 	var first, last time.Time
 	var lastCursor string
 	now := time.Now().UTC()
 	for _, entry := range entries {
+		if method := sshMethod(entry, partial); method != "" {
+			methods[method]++
+		}
 		if kind := Classify(entry); kind != "" {
 			counts[kind]++
 			lastCursor = entry.Cursor
@@ -90,34 +106,58 @@ func Summarize(entries []JournalEntry, label string) *monitor.Alert {
 	}
 	sort.Strings(keys)
 	var text strings.Builder
-	text.WriteString("Host events since the previous delivered batch:\n")
+	text.WriteString(tr("Events in this batch", "Ereignisse in diesem Zeitraum") + "\n")
 	for _, key := range keys {
-		fmt.Fprintf(&text, "%s: %d\n", key, counts[key])
+		label := key
+		if lang == "de" {
+			switch key {
+			case "ssh.login.accepted":
+				label = "SSH-Anmeldungen"
+			case "ssh.authentication.rejected":
+				label = "Abgewiesene SSH-Versuche"
+			default:
+				label = strings.TrimPrefix(key, "fleetdeck.")
+				label = strings.ReplaceAll(label, ".succeeded", " · erfolgreich")
+				label = strings.ReplaceAll(label, ".failed", " · fehlgeschlagen")
+			}
+		}
+		fmt.Fprintf(&text, "%s: %d\n", label, counts[key])
+	}
+	if len(methods) > 0 {
+		text.WriteString("\n" + tr("Authentication observed", "Beobachtete Anmeldung") + "\n")
+		for _, m := range []struct{ key, en, de string }{{"chain", "Public key + PAM challenge confirmed", "SSH-Schlüssel + PAM-Abfrage bestätigt"}, {"key", "Public key accepted", "SSH-Schlüssel akzeptiert"}, {"pam", "PAM challenge accepted; earlier factor unconfirmed", "PAM-Abfrage akzeptiert · erster Faktor unbelegt"}, {"password", "Password accepted", "Passwort akzeptiert"}, {"other", "Method unspecified", "Methode ungeklärt"}} {
+			if n := methods[m.key]; n > 0 {
+				fmt.Fprintf(&text, "%d × %s\n", n, tr(m.en, m.de))
+			}
+		}
 	}
 	if !first.IsZero() {
-		fmt.Fprintf(&text, "Observed %s", first.Format(time.RFC3339))
+		fmt.Fprintf(&text, "\n"+tr("Observed %s", "Beobachtet %s"), first.Format(time.RFC3339))
 		if !last.Equal(first) {
 			fmt.Fprintf(&text, " – %s", last.Format(time.RFC3339))
 		}
 		text.WriteString("\n")
 	}
-	title := "Server activity"
+	title := tr("Server activity", "Serveraktivität")
 	switch {
 	case counts["fleetdeck.backup.restore.failed"] > 0:
 		level = "critical"
-		title = "Restore failed"
-		text.WriteString("Verify the last successful isolated restore and investigate the failed recovery.")
+		title = tr("Restore failed", "Wiederherstellung fehlgeschlagen")
+		text.WriteString("\n" + tr("Verify the last successful isolated restore and investigate the failed recovery.", "Letzte erfolgreiche Wiederherstellung prüfen und den Fehler im lokalen Protokoll untersuchen."))
 	case counts["fleetdeck.backup.create.failed"] > 0:
-		title = "Backup failed"
-		text.WriteString("Check the last completed backup and the next scheduled retry.")
-	case counts["ssh.login.accepted"] > 0:
-		title = "SSH access accepted"
-		text.WriteString("Match the login time with planned access. Check the private SSH journal if unrecognized.")
+		title = tr("Backup failed", "Sicherung fehlgeschlagen")
+		text.WriteString("\n" + tr("Check the last completed backup and the next scheduled retry.", "Letzte erfolgreiche Sicherung und nächsten Versuch prüfen."))
+	case counts["ssh.login.accepted"] > 0 && level == "info":
+		title = tr("SSH access accepted", "SSH-Anmeldung erfolgreich")
+		if len(counts) == 1 && methods["chain"] == counts["ssh.login.accepted"] {
+			title = tr("SSH login · two steps confirmed", "SSH-Anmeldung · zwei Schritte bestätigt")
+		}
+		text.WriteString("\n" + tr("Match the login time with planned access. Check the private SSH journal if unrecognized.", "Zeitpunkt mit geplanten Zugriffen abgleichen. Bei unbekanntem Zugriff das private SSH-Journal prüfen."))
 	case counts["ssh.authentication.rejected"] > 0:
-		title = "SSH authentication rejected"
-		text.WriteString("Check for repeated attempts in the private SSH journal.")
+		title = tr("SSH authentication rejected", "SSH-Anmeldung abgewiesen")
+		text.WriteString("\n" + tr("Check for repeated attempts in the private SSH journal.", "Wiederholte Versuche im privaten SSH-Journal prüfen."))
 	default:
-		text.WriteString("Review the private host audit for affected operations.")
+		text.WriteString("\n" + tr("Review the private host audit for affected operations.", "Betroffene Vorgänge im privaten Auditprotokoll prüfen."))
 	}
 	a := &monitor.Alert{Level: level, Title: title, Message: text.String(), Target: label, Timestamp: now}
 	if lastCursor != "" {
