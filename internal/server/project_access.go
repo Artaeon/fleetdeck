@@ -2,12 +2,14 @@ package server
 
 import (
 	"context"
-	"github.com/fleetdeck/fleetdeck/internal/audit"
 	"log"
 	"net/http"
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/fleetdeck/fleetdeck/internal/audit"
+	"github.com/fleetdeck/fleetdeck/internal/releasejob"
 )
 
 type operatorKey struct{}
@@ -43,25 +45,42 @@ func (s *Server) permitProject(r *http.Request, groups []string) bool {
 	case "POST /api/projects/{name}/backup/{id}/restore":
 		return s.hasProjectGrant(groups, name, "restore")
 	case "POST /api/projects/{name}/deploy", "POST /api/webhook/deploy/{name}", "POST /api/projects/{name}/start", "POST /api/projects/{name}/restart", "POST /api/projects/{name}/stop":
-		return s.hasProjectGrant(groups, name, "production") || (s.stagingOnly(name) && s.hasProjectGrant(groups, name, "staging"))
+		return s.hasProjectGrant(groups, name, "production")
+	case "POST /api/projects/{name}/staging-release":
+		return s.hasProjectGrant(groups, name, "staging")
 	}
 	return false
 }
 
-// A staging operator may act only on a project bound exclusively to staging
-// targets in operator-owned release configuration.
-func (s *Server) stagingOnly(name string) bool {
-	found := false
-	for _, target := range s.cfg.Release.Targets {
-		if target.Project != name {
-			continue
-		}
-		if target.Environment != "staging" {
-			return false
-		}
-		found = true
+type projectReleaseStore struct{ server *Server }
+
+func (store projectReleaseStore) GetReleaseProject(name string) (releasejob.Project, error) {
+	p, err := store.server.db.GetProject(name)
+	if err != nil {
+		return releasejob.Project{}, err
 	}
-	return found
+	return releasejob.Project{Name: p.Name, Path: p.ProjectPath}, nil
+}
+
+// Submit an existing bounded release manifest to an operator-configured staging target.
+func (s *Server) handleStagingRelease(w http.ResponseWriter, r *http.Request) {
+	request, err := releasejob.Decode(http.MaxBytesReader(w, r.Body, 1<<20))
+	if err != nil {
+		writeError(w, 400, "invalid release manifest")
+		return
+	}
+	policy, err := releasejob.ReceiverPolicy(s.cfg, request.Target.ID)
+	if err != nil || policy.Project != r.PathValue("name") || releasejob.ValidateReceived(request, request.Target.ID, policy) != nil {
+		writeError(w, 403, "manifest outside staging target policy")
+		return
+	}
+	runtime := releasejob.NewComposeRuntime(s.cfg, projectReleaseStore{s})
+	result, err := releasejob.NewExecutor(s.db, runtime).Execute(r.Context(), request)
+	if err != nil {
+		writeError(w, 409, "staging release did not complete: "+result.ErrorCode)
+		return
+	}
+	writeJSON(w, result)
 }
 
 func (s *Server) authenticatedRequest(w http.ResponseWriter, r *http.Request, next http.HandlerFunc, entry sessionEntry) {

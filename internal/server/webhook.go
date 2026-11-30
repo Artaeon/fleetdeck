@@ -10,6 +10,7 @@ import (
 	"github.com/fleetdeck/fleetdeck/internal/edge"
 	"io"
 	"log"
+	"maps"
 	"net/http"
 	"os"
 	"os/exec"
@@ -223,11 +224,6 @@ func (s *Server) runDeployment(ctx context.Context, p *db.Project, fullSHA, shor
 		log.Printf("cannot reserve deployment: %v", err)
 		return
 	}
-	if err := s.db.UpdateProjectStatus(p.Name, "deploying"); err != nil {
-		s.finishDeployment(dep, "failed", "Cannot mark project as deploying.", p.Name)
-		return
-	}
-
 	// Report deployment status to GitHub
 	reportStatus := s.reportDeploymentStatus(p.GitHubRepo, fullSHA, "production")
 	defer func() {
@@ -242,10 +238,17 @@ func (s *Server) runDeployment(ctx context.Context, p *db.Project, fullSHA, shor
 	}
 	lock, err := deploy.AcquireLock(p.ProjectPath)
 	if err != nil {
-		fail("Cannot reserve project for deployment.")
+		if err := s.db.UpdateDeployment(dep.ID, "failed", "Cannot reserve project for deployment."); err != nil {
+			log.Printf("cannot complete blocked deployment: %v", err)
+		}
 		return
 	}
 	defer lock.Release()
+	if err := s.db.UpdateProjectStatus(p.Name, "deploying"); err != nil {
+		s.finishDeployment(dep, "failed", "Cannot mark project as deploying.", p.Name)
+		return
+	}
+
 	previous, err := captureRollback(ctx, p.ProjectPath)
 	if err != nil {
 		fail(err.Error())
@@ -273,6 +276,18 @@ func (s *Server) runDeployment(ctx context.Context, p *db.Project, fullSHA, shor
 		return
 	}
 
+	// Resolve non-buildable dependencies before freezing all candidate image identities.
+	if err := runStep(ctx, p.ProjectPath, stepTimeoutComposeBuild, &logBuf, "docker", "compose", "pull", "--ignore-buildable"); err != nil {
+		fail("Cannot prepare dependency images.")
+		return
+	}
+	inspectCtx, cancelInspect := context.WithTimeout(ctx, time.Minute)
+	expected, err := candidateImages(inspectCtx, p.ProjectPath, previous.name)
+	cancelInspect()
+	if err != nil {
+		fail(err.Error())
+		return
+	}
 	// Load .fleetdeck.yml hooks
 	fdCfg := loadFleetdeckConfig(p.ProjectPath)
 
@@ -291,7 +306,7 @@ func (s *Server) runDeployment(ctx context.Context, p *db.Project, fullSHA, shor
 
 	// Step 4b: docker compose up -d
 	logBuf.WriteString("\n=== Docker Compose Up ===\n")
-	if err := runStep(ctx, p.ProjectPath, stepTimeoutComposeUp, &logBuf, "docker", "compose", "up", "-d"); err != nil {
+	if err := runStep(ctx, p.ProjectPath, stepTimeoutComposeUp, &logBuf, "docker", "compose", "up", "-d", "--no-build", "--pull", "never", "--remove-orphans"); err != nil {
 		logBuf.WriteString(fmt.Sprintf("compose up failed: %v\n", err))
 		s.finishWebRecovery(dep, p, previous, &logBuf)
 		return
@@ -317,8 +332,8 @@ func (s *Server) runDeployment(ctx context.Context, p *db.Project, fullSHA, shor
 		}
 
 		images, err := runningImages(ctx, p.ProjectPath)
-		if err != nil || len(images) == 0 {
-			logBuf.WriteString("Cannot verify active image identities.\n")
+		if err != nil || !maps.Equal(expected, images) {
+			logBuf.WriteString("Running services do not match the reserved image identities.\n")
 			s.finishWebRecovery(dep, p, previous, &logBuf)
 			return
 		}

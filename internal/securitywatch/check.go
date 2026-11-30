@@ -32,13 +32,23 @@ type Finding struct {
 	ID       string `json:"id"`
 	Severity string `json:"severity"`
 }
+type PackageEvidence struct {
+	ID        string `json:"id"`
+	Package   string `json:"package"`
+	Installed string `json:"installed"`
+	Fixed     string `json:"fixed,omitempty"`
+}
 type Image struct {
-	ID       string    `json:"id"`
-	Status   string    `json:"status"`
-	Code     string    `json:"code,omitempty"`
-	Findings []Finding `json:"findings"`
+	Packages       []PackageEvidence `json:"packages,omitempty"`
+	DetailsOmitted bool              `json:"package_details_omitted,omitempty"`
+	ID             string            `json:"id"`
+	Status         string            `json:"status"`
+	Code           string            `json:"code,omitempty"`
+	Findings       []Finding         `json:"findings"`
 }
 type Container struct {
+	Project  string    `json:"project,omitempty"`
+	Service  string    `json:"service,omitempty"`
 	ID       string    `json:"id"`
 	ImageID  string    `json:"image_id"`
 	Findings []Finding `json:"findings"`
@@ -91,6 +101,10 @@ func New() *Checker {
 	return &Checker{Runner: ExecRunner{}, HTTP: &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, API: "https://api.github.com", Now: time.Now, ScanTimeout: 5 * time.Minute, HostOS: runtime.GOOS, IndexStamp: "/var/lib/apt/periodic/update-success-stamp", RebootMarker: "/var/run/reboot-required"}
 }
 
+var labelToken = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$`)
+var findingID = regexp.MustCompile(`^[A-Za-z0-9_.:-]+$`)
+var packageToken = regexp.MustCompile(`^[@A-Za-z0-9][@A-Za-z0-9./_+:-]{0,159}$`)
+var versionToken = regexp.MustCompile(`^[A-Za-z0-9.:_+~^, -]{0,160}$`)
 var repositoryPattern = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
 var imageIDPattern = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
 var containerIDPattern = regexp.MustCompile(`^[a-f0-9]{12,64}$`)
@@ -119,7 +133,7 @@ func (c *Checker) Run(ctx context.Context, repository, installed string) Report 
 		return report
 	}
 	// Request only fields required for the audit. Never retrieve container Env.
-	format := `{"id":{{json .Id}},"image":{{json .Image}},"user":{{json .Config.User}},"privileged":{{json .HostConfig.Privileged}},"network":{{json .HostConfig.NetworkMode}},"pid":{{json .HostConfig.PidMode}},"security":{{json .HostConfig.SecurityOpt}},"caps":{{json .HostConfig.CapAdd}},"mounts":{{json .Mounts}}}`
+	format := `{"id":{{json .Id}},"image":{{json .Image}},"project":{{json (index .Config.Labels "com.docker.compose.project")}},"service":{{json (index .Config.Labels "com.docker.compose.service")}},"user":{{json .Config.User}},"privileged":{{json .HostConfig.Privileged}},"network":{{json .HostConfig.NetworkMode}},"pid":{{json .HostConfig.PidMode}},"security":{{json .HostConfig.SecurityOpt}},"caps":{{json .HostConfig.CapAdd}},"mounts":{{json .Mounts}}}`
 	args := append([]string{"inspect", "--format", format}, values...)
 	data, err := c.Runner.Run(ctx, "docker", args...)
 	if err != nil {
@@ -130,6 +144,8 @@ func (c *Checker) Run(ctx context.Context, repository, installed string) Report 
 	images := map[string]bool{}
 	for {
 		var item struct {
+			Project    string
+			Service    string
 			ID         string   `json:"id"`
 			Image      string   `json:"image"`
 			User       string   `json:"user"`
@@ -152,6 +168,9 @@ func (c *Checker) Run(ctx context.Context, repository, installed string) Report 
 			return report
 		}
 		container := Container{ID: item.ID, ImageID: item.Image, Findings: []Finding{}}
+		if labelToken.MatchString(item.Project) && labelToken.MatchString(item.Service) {
+			container.Project, container.Service = item.Project, item.Service
+		}
 		add := func(id, severity string) {
 			container.Findings = append(container.Findings, Finding{ID: id, Severity: severity})
 		}
@@ -201,8 +220,15 @@ func (c *Checker) Run(ctx context.Context, repository, installed string) Report 
 		report.Inventory = Check{Status: "unknown", Code: "image_limit_exceeded"}
 		return report
 	}
+	remaining := 800 // Bound private evidence retained in the current state file.
 	for _, id := range list {
-		report.Images = append(report.Images, c.scan(ctx, id))
+		image := c.scan(ctx, id)
+		if len(image.Packages) > remaining {
+			image.Packages = image.Packages[:remaining]
+			image.DetailsOmitted = true
+		}
+		remaining -= len(image.Packages)
+		report.Images = append(report.Images, image)
 	}
 	sort.Slice(report.Containers, func(i, j int) bool { return report.Containers[i].ID < report.Containers[j].ID })
 	return report
@@ -296,8 +322,9 @@ func (c *Checker) scan(ctx context.Context, id string) Image {
 		}
 		Results []struct {
 			Vulnerabilities []struct {
-				ID       string `json:"VulnerabilityID"`
-				Severity string
+				PkgName, InstalledVersion, FixedVersion string
+				ID                                      string `json:"VulnerabilityID"`
+				Severity                                string
 			}
 		}
 	}
@@ -306,14 +333,23 @@ func (c *Checker) scan(ctx context.Context, id string) Image {
 		return result
 	}
 	seen := map[string]bool{}
+	packages := map[PackageEvidence]bool{}
 	for _, r := range scan.Results {
 		for _, v := range r.Vulnerabilities {
 			if v.Severity != "HIGH" && v.Severity != "CRITICAL" {
 				continue
 			}
-			if len(v.ID) > 160 || !regexp.MustCompile(`^[A-Za-z0-9_.:-]+$`).MatchString(v.ID) {
+			if len(v.ID) > 160 || !findingID.MatchString(v.ID) {
 				result.Code = "invalid_vulnerability_identity"
 				return result
+			}
+			if v.PkgName != "" {
+				pkg := PackageEvidence{ID: v.ID, Package: v.PkgName, Installed: v.InstalledVersion, Fixed: v.FixedVersion}
+				if packageToken.MatchString(pkg.Package) && versionToken.MatchString(pkg.Installed) && versionToken.MatchString(pkg.Fixed) && len(packages) < 800 {
+					packages[pkg] = true
+				} else {
+					result.DetailsOmitted = true
+				}
 			}
 			key := v.ID + v.Severity
 			if seen[key] {
@@ -323,6 +359,22 @@ func (c *Checker) scan(ctx context.Context, id string) Image {
 			result.Findings = append(result.Findings, Finding{ID: v.ID, Severity: strings.ToLower(v.Severity)})
 		}
 	}
+	for item := range packages {
+		result.Packages = append(result.Packages, item)
+	}
+	sort.Slice(result.Packages, func(i, j int) bool {
+		a, b := result.Packages[i], result.Packages[j]
+		if a.ID != b.ID {
+			return a.ID < b.ID
+		}
+		if a.Package != b.Package {
+			return a.Package < b.Package
+		}
+		if a.Installed != b.Installed {
+			return a.Installed < b.Installed
+		}
+		return a.Fixed < b.Fixed
+	})
 	result.Status = "checked"
 	if scan.Metadata.OS != nil && scan.Metadata.OS.EOSL {
 		result.Findings = append(result.Findings, Finding{ID: "unsupported_os_release", Severity: "warning"})

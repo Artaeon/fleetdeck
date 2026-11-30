@@ -27,6 +27,7 @@ import (
 	"github.com/fleetdeck/fleetdeck/internal/fleet"
 	"github.com/fleetdeck/fleetdeck/internal/health"
 	"github.com/fleetdeck/fleetdeck/internal/project"
+	"github.com/fleetdeck/fleetdeck/internal/releasejob"
 	"github.com/fleetdeck/fleetdeck/internal/templates"
 	"golang.org/x/time/rate"
 )
@@ -205,6 +206,7 @@ func New(cfg *config.Config, database *db.DB, addr string) *Server {
 			writeJSON(w, map[string]bool{"project_scoped": scoped})
 		}))
 		mux.HandleFunc("GET /api/projects", s.requireAuth(s.handleListProjects))
+		mux.HandleFunc("POST /api/projects/{name}/staging-release", s.requireAuth(s.handleStagingRelease))
 		mux.HandleFunc("POST /api/projects", s.requireAuth(s.handleCreateProject))
 		mux.HandleFunc("GET /api/projects/{name}", s.requireAuth(s.handleGetProject))
 		mux.HandleFunc("DELETE /api/projects/{name}", s.requireAuth(s.handleDeleteProject))
@@ -549,6 +551,7 @@ func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 // --- API Handlers ---
 
 type apiProject struct {
+	Permissions         map[string]bool     `json:"permissions,omitempty"`
 	LastRuntime         *db.RuntimeEvidence `json:"last_verified_runtime,omitempty"`
 	ReleaseTargets      map[string]string   `json:"release_targets,omitempty"`
 	LastBackup          *time.Time          `json:"last_backup,omitempty"`
@@ -683,7 +686,7 @@ func (s *Server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 	}
 
 	projectPath := s.cfg.ProjectPath(req.Name)
-	linuxUser := project.LinuxUserName(req.Name)
+	// The dashboard owns scaffold files as its service account.
 
 	data := templates.TemplateData{
 		Name:            req.Name,
@@ -724,7 +727,7 @@ func (s *Server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 		Name:        req.Name,
 		Domain:      req.Domain,
 		GitHubRepo:  req.GitHubRepo,
-		LinuxUser:   linuxUser,
+		LinuxUser:   "",
 		ProjectPath: projectPath,
 		Template:    req.Template,
 		Status:      "created",
@@ -848,8 +851,17 @@ func (s *Server) handleGetProject(w http.ResponseWriter, r *http.Request) {
 	if len(backups) > 0 {
 		lastBackup = &backups[0].CreatedAt
 	}
+	groups, scoped := s.scopedProjects(r)
+	permissions := map[string]bool{"manage": !scoped, "operate": !scoped || s.hasProjectGrant(groups, name, "production"), "restore": !scoped || s.hasProjectGrant(groups, name, "restore"), "staging": false}
+	for id, target := range s.cfg.Release.Targets {
+		if target.Project == name && (!scoped || s.hasProjectGrant(groups, name, "staging")) {
+			if _, err := releasejob.ReceiverPolicy(s.cfg, id); err == nil {
+				permissions["staging"] = true
+			}
+		}
+	}
 	writeJSON(w, apiProject{
-		LastRuntime: runtimeEvidence, ReleaseTargets: releases, LastBackup: lastBackup,
+		Permissions: permissions, LastRuntime: runtimeEvidence, ReleaseTargets: releases, LastBackup: lastBackup,
 		ID:          p.ID,
 		Name:        p.Name,
 		Domain:      p.Domain,
@@ -1182,14 +1194,19 @@ func (s *Server) handleListDeployments(w http.ResponseWriter, r *http.Request) {
 	}
 
 	result := make([]apiDeployment, 0, len(deployments))
+	_, scoped := s.scopedProjects(r)
 	for _, d := range deployments {
+		deploymentLog := d.Log
+		if scoped {
+			deploymentLog = ""
+		}
 		result = append(result, apiDeployment{
 			ID:         d.ID,
 			CommitSHA:  d.CommitSHA,
 			Status:     d.Status,
 			StartedAt:  d.StartedAt,
 			FinishedAt: d.FinishedAt,
-			Log:        d.Log,
+			Log:        deploymentLog,
 		})
 	}
 

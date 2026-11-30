@@ -887,6 +887,8 @@ const appJS = `
     // -----------------------------------------------------------------------
     // State
     // -----------------------------------------------------------------------
+    var projectScoped = false;
+    var projectPermissions = {};
     var state = {
         projects: [],
         status: null,
@@ -1312,7 +1314,7 @@ const appJS = `
         html += '<option value="stopped">Stopped</option><option value="error">Error</option>';
         html += '</select>';
         html += '</div>';
-        html += '<button class="btn btn-primary" data-action="openCreateProject">New Project</button>';
+        if (!projectScoped) html += '<button class="btn btn-primary" data-action="openCreateProject">New Project</button>';
         html += '</div>';
 
         html += '<div id="projects-list">';
@@ -1438,26 +1440,28 @@ const appJS = `
 
     function renderProjectDetailContent(project) {
         var name = project.name;
+        projectPermissions = project.permissions || {};
         var html = '';
 
         // Action buttons
         html += '<div class="header-actions mb-24">';
         html += statusBadge(project.status);
+        if (projectPermissions.staging) html += '<label class="btn btn-secondary btn-sm">Apply staging manifest<input aria-label="Staging release manifest" type="file" accept="application/json,.json" data-staging="' + escapeHTML(name) + '"></label>';
         html += '<div class="btn-group" style="margin-left:auto">';
-        if (project.status === 'running') {
+        if (projectPermissions.operate && project.status === 'running') {
             html += '<button class="btn btn-secondary btn-sm" data-action="projectAction" data-name="' + escapeHTML(name) + '" data-operation="restart">Restart</button>';
             html += '<button class="btn btn-secondary btn-sm" data-action="projectAction" data-name="' + escapeHTML(name) + '" data-operation="stop">Stop</button>';
-        } else {
+        } else if (projectPermissions.operate) {
             html += '<button class="btn btn-primary btn-sm" data-action="projectAction" data-name="' + escapeHTML(name) + '" data-operation="start">Start</button>';
         }
-        html += '<button class="btn btn-secondary btn-sm" data-action="deployProject" data-name="' + escapeHTML(name) + '">Deploy</button>';
-        html += '<button class="btn btn-danger btn-sm" data-action="deleteProject" data-name="' + escapeHTML(name) + '">Delete</button>';
+        if (projectPermissions.operate) html += '<button class="btn btn-secondary btn-sm" data-action="deployProject" data-name="' + escapeHTML(name) + '">Deploy</button>';
+        if (projectPermissions.manage) html += '<button class="btn btn-danger btn-sm" data-action="deleteProject" data-name="' + escapeHTML(name) + '">Delete</button>';
         html += '</div></div>';
 
         // Tabs
         html += '<div class="tabs">';
         html += '<button class="tab-btn active" data-action="switchTab" data-tab="overview">Overview</button>';
-        html += '<button class="tab-btn" data-action="switchTab" data-tab="logs">Logs</button>';
+        if (projectPermissions.manage) html += '<button class="tab-btn" data-action="switchTab" data-tab="logs">Logs</button>';
         html += '<button class="tab-btn" data-action="switchTab" data-tab="backups">Backups</button>';
         html += '<button class="tab-btn" data-action="switchTab" data-tab="deployments">Deployments</button>';
         html += '<button class="tab-btn" data-action="switchTab" data-tab="envs">Environments</button>';
@@ -1497,7 +1501,8 @@ const appJS = `
         // Tab: Backups
         html += '<div class="tab-content" id="tab-backups">';
         html += '<div class="section-header mb-16"><span class="section-title">Backups</span>';
-        html += '<button class="btn btn-primary btn-sm" data-action="createBackup" data-name="' + escapeHTML(name) + '">Create Backup</button></div>';
+        if (projectPermissions.manage) html += '<button class="btn btn-primary btn-sm" data-action="createBackup" data-name="' + escapeHTML(name) + '">Create Backup</button>';
+        html += '</div>';
         html += '<div id="backup-list"><div class="loading-spinner"></div></div>';
         html += '</div>';
 
@@ -1608,7 +1613,7 @@ const appJS = `
                 html += '<td>' + escapeHTML(b.type) + '</td>';
                 html += '<td>' + escapeHTML(b.size) + '</td>';
                 html += '<td class="text-secondary">' + timeAgo(b.created_at) + '</td>';
-                html += '<td><button class="btn btn-ghost btn-sm" data-action="restoreBackup" data-name="' + escapeHTML(name) + '" data-backup="' + escapeHTML(b.id) + '">Restore</button></td>';
+                if (projectPermissions.restore) html += '<td><button class="btn btn-ghost btn-sm" data-action="restoreBackup" data-name="' + escapeHTML(name) + '" data-backup="' + escapeHTML(b.id) + '">Restore</button></td>';
                 html += '</tr>';
             }
             html += '</tbody></table>';
@@ -2135,10 +2140,22 @@ const appJS = `
     // -----------------------------------------------------------------------
     // Initialize
     // -----------------------------------------------------------------------
+    document.addEventListener('change', async function(event) {
+        var input = event.target;
+        if (!input.dataset.staging || !input.files.length) return;
+        try {
+            if (input.files[0].size > 1048576) throw new Error('Manifest exceeds 1 MiB');
+            var manifest = JSON.parse(await input.files[0].text());
+            await api('POST', '/api/projects/' + input.dataset.staging + '/staging-release', manifest);
+            toast('Staging release applied', 'success');
+        } catch (err) { toast(err.message, 'error'); }
+        input.value = '';
+    });
     window.addEventListener('hashchange', navigate);
     document.addEventListener('DOMContentLoaded', function() {
         api('GET', '/api/access').then(function(access) {
-            if (access.project_scoped) {
+            projectScoped = access.project_scoped;
+            if (projectScoped) {
                 document.querySelectorAll('.nav-item').forEach(function(el) { el.hidden = el.dataset.route !== '/projects'; if (el.hidden) el.style.display = 'none'; });
                 if (!location.hash || location.hash === '#/') { location.hash = '#/projects'; return; }
             }

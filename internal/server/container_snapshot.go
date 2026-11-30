@@ -1,7 +1,6 @@
 package server
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -34,21 +33,27 @@ func (cache *containerInventory) snapshot(ctx context.Context) containerSnapshot
 	// Compose supplies the working directory as a label, including on projects
 	// whose operator has selected a custom Compose project name.
 	cmd := exec.CommandContext(ctx, "docker", "ps", "--filter", "label=com.docker.compose.project", "--format", `{{json (.Label "com.docker.compose.project.working_dir")}}`)
-	var buf bytes.Buffer
-	cmd.Stdout = &buf
-	if cmd.Run() == nil {
-		decoder := json.NewDecoder(&buf)
+	pipe, err := cmd.StdoutPipe()
+	if err == nil && cmd.Start() == nil {
+		limited := &io.LimitedReader{R: pipe, N: 4 << 20}
+		decoder := json.NewDecoder(limited)
 		for {
 			var path string
 			err := decoder.Decode(&path)
 			if err == io.EOF {
-				snapshot.known = true
+				snapshot.known = limited.N > 0
 				break
 			}
 			if err != nil || !filepath.IsAbs(strings.TrimSpace(path)) {
 				break
 			}
 			snapshot.counts[filepath.Clean(path)]++
+		}
+		if !snapshot.known {
+			cancel()
+		}
+		if err := cmd.Wait(); err != nil {
+			snapshot.known = false
 		}
 	}
 	if !snapshot.known {

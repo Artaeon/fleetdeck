@@ -14,10 +14,12 @@ type delivery struct {
 	Alerted bool   `json:"alerted"`
 }
 type State struct {
-	Version    int                 `json:"version"`
-	Report     Report              `json:"report"`
-	Deliveries map[string]delivery `json:"deliveries"`
-	History    []Observation       `json:"history,omitempty"`
+	Cases        []ServiceCase       `json:"service_cases,omitempty"`
+	CasesLimited bool                `json:"service_cases_limited,omitempty"`
+	Version      int                 `json:"version"`
+	Report       Report              `json:"report"`
+	Deliveries   map[string]delivery `json:"deliveries"`
+	History      []Observation       `json:"history,omitempty"`
 }
 
 func Load(path string) (State, error) {

@@ -32,6 +32,7 @@ func readCommit(ctx context.Context, dir string) (string, error) {
 
 // Keep resolved configuration (which may contain credentials) in memory only.
 type webRollback struct {
+	name   string
 	model  []byte
 	images map[string]string
 }
@@ -94,6 +95,9 @@ func captureRollback(ctx context.Context, dir string) (webRollback, error) {
 	if json.Unmarshal(data, &model) != nil || json.Unmarshal(model["services"], &services) != nil || len(services) != len(images) {
 		return result, errors.New("running services differ from the previous Compose configuration")
 	}
+	if json.Unmarshal(model["name"], &result.name) != nil || result.name == "" {
+		return result, errors.New("previous Compose project has no identity")
+	}
 	for name, service := range services {
 		id, ok := images[name]
 		if !ok {
@@ -115,6 +119,40 @@ func captureRollback(ctx context.Context, dir string) (webRollback, error) {
 	result.model = bytes.ReplaceAll(data, []byte("$"), []byte("$$"))
 	result.images = images
 	return result, nil
+}
+
+// Resolve each built or pulled reference before startup. Compose must start those
+// exact local images even if a concurrent deployment moves a shared tag.
+func candidateImages(ctx context.Context, dir, previousName string) (map[string]string, error) {
+	data, err := compose.Resolved(ctx, dir, "")
+	if err != nil {
+		return nil, err
+	}
+	var plan compose.Model
+	if json.Unmarshal(data, &plan) != nil || plan.Name == "" || len(plan.Services) == 0 {
+		return nil, errors.New("invalid candidate Compose model")
+	}
+	if previousName != "" && previousName != plan.Name {
+		return nil, errors.New("changing a running Compose project name requires a separate deployment")
+	}
+	ids := make(map[string]string, len(plan.Services))
+	for name, service := range plan.Services {
+		ref := service.Image
+		if ref == "" && service.Build != nil {
+			ref = plan.Name + "-" + name
+		}
+		if ref == "" {
+			return nil, fmt.Errorf("missing candidate image for %s", name)
+		}
+		cmd := exec.CommandContext(ctx, "docker", "image", "inspect", "--format", "{{.Id}}", "--", ref)
+		out, err := cmd.Output()
+		id := strings.TrimSpace(string(out))
+		if err != nil || !imageIdentity.MatchString(id) {
+			return nil, fmt.Errorf("cannot resolve candidate image for %s", name)
+		}
+		ids[name] = id
+	}
+	return ids, nil
 }
 
 func (s *Server) finishWebRecovery(dep *db.Deployment, p *db.Project, old webRollback, log *strings.Builder) {

@@ -72,11 +72,13 @@ var destroyCmd = &cobra.Command{
 			if err := os.RemoveAll(p.ProjectPath); err != nil {
 				return fmt.Errorf("removing directory: %w", err)
 			}
-			if err := project.DeleteLinuxUser(name); err != nil {
-				warnings = append(warnings, fmt.Sprintf("deleting user: %v", err))
-				ui.Warn("Could not delete Linux user: %v", err)
+			if p.Source == "created" && p.LinuxUser == project.LinuxUserName(name) {
+				if err := project.DeleteLinuxUser(name); err != nil {
+					warnings = append(warnings, fmt.Sprintf("deleting user: %v", err))
+					ui.Warn("Could not delete Linux user: %v", err)
+				}
 			}
-			ui.Success("Project data and user removed")
+			ui.Success("Project data removed")
 		} else {
 			ui.Step(3, totalSteps, "Keeping project data")
 		}

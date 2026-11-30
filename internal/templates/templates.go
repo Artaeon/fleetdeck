@@ -14,6 +14,7 @@ type TemplateData struct {
 }
 
 type Template struct {
+	Files       map[string]string
 	Stage       string
 	Upstream    string
 	Port        int
