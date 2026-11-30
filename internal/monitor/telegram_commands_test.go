@@ -128,14 +128,14 @@ func TestTelegramPollAcknowledgesBeforeReplyAndHidesOtherDestination(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	view := TelegramView{Edition: "daily", Destination: dest, Evaluated: now, Pinned: now, Counts: &TelegramCounts{AsOf: now, Hosts: 2, Scanned: 1, Unknown: 1}}
+	view := TelegramView{Edition: "daily", Destination: dest, Evaluated: now, Pinned: now, Counts: &TelegramCounts{FirstDay: "2025-03-24", LastDay: "2025-03-24", AsOf: now, Hosts: 2, Scanned: 1, Unknown: 1}}
 	if err := PublishTelegramView(dir, view); err != nil {
 		t.Fatal(err)
 	}
 	if s := p.commandText("/status", dir, strings.Repeat("a", 64), now); strings.Contains(s, "1/2") {
 		t.Fatal("cross-destination snapshot")
 	}
-	if s := p.commandText("/berichte", dir, dest, now.Add(3*time.Hour)); !strings.Contains(s, "überfällig") || !strings.Contains(s, "Angepinnt") {
+	if s := p.commandText("/berichte", dir, dest, now.Add(3*time.Hour)); !strings.Contains(s, "überfällig") || !strings.Contains(s, "Angepinnt") || !strings.Contains(s, "2025-03-24") {
 		t.Fatal(s)
 	}
 	if s := p.commandText("/status", dir, dest, now.Add(27*time.Hour)); !strings.Contains(s, "veraltet") {
@@ -162,7 +162,7 @@ func TestTelegramPollAcknowledgesBeforeReplyAndHidesOtherDestination(t *testing.
 			t.Fatal(err)
 		}
 	}
-	if replies != 1 || cur.Offset != 73 {
+	if replies != 1 || cur.Offset != 73 || cur.LastStatusReply.IsZero() || !cur.LastReportsReply.IsZero() {
 		t.Fatal(replies, cur)
 	}
 }

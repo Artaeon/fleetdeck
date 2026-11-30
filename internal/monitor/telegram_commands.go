@@ -34,10 +34,12 @@ type telegramUpdate struct {
 	} `json:"message"`
 }
 type telegramCursor struct {
-	Destination string    `json:"destination"`
-	Offset      int64     `json:"offset"`
-	Seen        time.Time `json:"last_update"`
-	LastReply   time.Time `json:"last_reply"`
+	LastStatusReply  time.Time `json:"last_status_reply,omitzero"`
+	LastReportsReply time.Time `json:"last_reports_reply,omitzero"`
+	Destination      string    `json:"destination"`
+	Offset           int64     `json:"offset"`
+	Seen             time.Time `json:"last_update"`
+	LastReply        time.Time `json:"last_reply"`
 }
 
 func (p *TelegramProvider) commandText(command, dir, dest string, now time.Time) string {
@@ -68,6 +70,13 @@ func (p *TelegramProvider) commandText(command, dir, dest string, now time.Time)
 			line = tr("No confirmed pin yet", "Bisher kein bestätigter Pin")
 			if !v.Pinned.IsZero() {
 				line = tr("Pinned ", "Angepinnt ") + stamp(v.Pinned)
+				if v.Counts != nil && v.Counts.FirstDay != "" {
+					window := v.Counts.FirstDay
+					if window != v.Counts.LastDay {
+						window += " – " + v.Counts.LastDay
+					}
+					line = window + "\n" + line
+				}
 			}
 			if v.AwaitingPin {
 				line += tr(" · PDF delivered, pin pending", " · PDF zugestellt, Pin ausstehend")
@@ -96,6 +105,14 @@ func (p *TelegramProvider) commandText(command, dir, dest string, now time.Time)
 	counts := fmt.Sprintf(tr("Current scans %d/%d\nCritical %d · Findings/updates %d · Incomplete %d", "Aktuelle Scans %d/%d\nKritisch %d · Hinweise/Updates %d · Ungeklärt %d"), latest.Scanned, latest.Hosts, latest.Critical, latest.Warnings, latest.Unknown)
 	if latest.Scanned == 0 {
 		counts = fmt.Sprintf(tr("Current scans 0/%d\nScan findings unavailable · Incomplete %d", "Aktuelle Scans 0/%d\nScanbefunde offen · Ungeklärt %d"), latest.Hosts, latest.Unknown)
+	}
+	switch {
+	case age != "":
+		counts += "\n\n" + tr("Check the report timer and the age of its scan inputs.", "Berichtstimer und Alter der Scanquellen prüfen.")
+	case latest.Critical > 0:
+		counts += "\n\n" + tr("Open the pinned PDF for the affected hosts and priority actions.", "Betroffene Hosts und priorisierte Schritte stehen im angepinnten PDF.")
+	case latest.Scanned < latest.Hosts || latest.Unknown > 0:
+		counts += "\n\n" + tr("Review missing scans and controls in the pinned PDF.", "Fehlende Scans und offene Kontrollen im angepinnten PDF prüfen.")
 	}
 	return tr("FleetDeck · Latest confirmed report", "FleetDeck · Letzter bestätigter Bericht") + "\n" + stamp(latest.AsOf) + age + "\n\n" + counts
 }
@@ -144,6 +161,18 @@ func (p *TelegramProvider) pollCommands(ctx context.Context, reader int64, dir, 
 		}
 		if reply {
 			if err := p.sendText(ctx, p.commandText(command, dir, cur.Destination, now), nil); err != nil {
+				return err
+			}
+			// These receipts let the operator check the two live queries without logging chat contents.
+			switch command {
+			case "/status":
+				cur.LastStatusReply = time.Now().UTC()
+			case "/berichte", "/reports":
+				cur.LastReportsReply = time.Now().UTC()
+			default:
+				continue
+			}
+			if err := deliverystate.Write(path, cur, 4096); err != nil {
 				return err
 			}
 		}

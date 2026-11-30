@@ -99,7 +99,8 @@ notification destinations or offsite storage for you.
 
 - [SSH key + phone authenticator](docs/SSH_ACCESS.md), with recovery codes tested.
 - [Per-server admin access](docs/ADMIN_ACCESS.md) and [Authelia MFA/passkeys](docs/AUTHELIA.md), with private SMTP for enrollment/recovery.
-- [Telegram/email monitoring and host activity alerts](docs/NOTIFICATIONS.md).
+- [Telegram/email monitoring, SSH activity and private status queries](docs/NOTIFICATIONS.md).
+- [Daily, weekly and monthly security PDFs](docs/SECURITY_REPORTS.md#telegram-pdfs-and-pins). Enable the selected editions, verify the first pin, then test both queries from the enrolled private chat.
 - [Scheduled security checks](docs/SECURITY_WATCHER.md), with a verified Trivy installation.
 - Backup scheduling, encrypted offsite copies and an isolated restore drill.
 - An independent external uptime observer, so host outages remain visible.

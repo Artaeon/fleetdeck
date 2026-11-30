@@ -112,6 +112,8 @@ reporting host per date. Missing observations have no numeric value. Findings
 count occurrences across the fleet; a lower count alone cannot prove a fix.
 The monthly edition covers the previous full calendar month and becomes due on the first day of the next month. The daily PDF covers the previous completed local date. All three editions distinguish the issue-time assessment from historical counts. At an hourly scan cadence, the 1,024-observation history covers more than 42 days. Older installations retain the days they actually captured.
 
+Each calendar report counts dates on which all, some or none of the enrolled hosts supplied a measurement. Each host lists its longest consecutive run of local dates with missing observations. If two gaps have equal length the earlier one is shown. These gaps measure scan coverage. Application outages have a separate incident timeline. The JSON calendar editions expose `day_coverage`, `observed_days_per_host` and `longest_observation_gaps`. Hosts with continuous coverage have no gap entry.
+
 English and German are available, including the PDF, dates, priorities, host
 coverage, control results, validity periods and references to private evidence.
 The report supports internal operational review. Formal certification requires
@@ -183,7 +185,7 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now fleetdeck-briefing@daily.timer fleetdeck-briefing@weekly.timer fleetdeck-briefing@monthly.timer
 ```
 
-Telegram receives a PDF even on quiet days. Its caption gives the period, current scan coverage and priorities. FleetDeck records the returned document message ID before requesting a silent pin. A pin failure retries that message ID on the next timer run. A crash between remote upload and the local receipt can duplicate a document. Older pins remain in the chat. The filename uses the nominal issue date and the first page gives the exact assessment window. Allow the bot to pin in the destination. Groups require the pin-messages administrator right and channels require the relevant posting and editing rights. [Telegram pin permissions](https://core.telegram.org/bots/api#pinchatmessage)
+Telegram receives a PDF even on quiet days. Its caption gives the period, current scan coverage and priorities. FleetDeck records the returned document message ID before requesting a silent pin. A pin failure retries that message ID on the next timer run. A crash between remote upload and the local receipt can duplicate a document. Older pins remain in the chat. To check the first real document and reader responses, follow the [live delivery checks](NOTIFICATIONS.md#accept-the-first-live-delivery). The filename uses the nominal issue date and the first page gives the exact assessment window. Allow the bot to pin in the destination. Groups require the pin-messages administrator right and channels require the relevant posting and editing rights. [Telegram pin permissions](https://core.telegram.org/bots/api#pinchatmessage)
 
 `--archive-dir` creates the exact PDF queued for email with its period and full
 SHA-256 in the filename. A conflicting file blocks the send; retries never

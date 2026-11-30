@@ -154,6 +154,7 @@ func (r Report) CalendarPDF(s Schedule, language string) ([]byte, error) {
 	p.rule(464)
 	p.text(42, 493, 15, true, ink, tr("Evidence in the reporting period", "Nachweise im Berichtszeitraum"))
 	p.text(42, 514, 10, false, muted, fmt.Sprintf(tr("%d of %d possible host-days have an observation.", "Für %d von %d möglichen Host-Tagen liegt eine Beobachtung vor."), seen, len(period.days)*len(r.Nodes)))
+	p.text(42, 529, 9, false, muted, period.coverage.text(de))
 	tableX := []int{42, 180, 288, 385, 476}
 	tableHeader := func(top int) {
 		for i, v := range []string{tr("Day", "Datum"), tr("Hosts seen", "Hosts erfasst"), tr("Critical", "Kritisch"), tr("Warnings", "Hinweise"), tr("Incomplete", "Ungeklärt")} {
@@ -210,7 +211,12 @@ func (r Report) CalendarPDF(s Schedule, language string) ([]byte, error) {
 				line += "  ·  " + tr("observer totals", "Beobachtersummen")
 			}
 			p.text(42, y+33, 10, false, ink, line)
-			p.rule(y + 43)
+			gapLabel := tr("Daily observations present throughout the period.", "An allen Tagen liegt eine Messung vor.")
+			if gap, ok := period.gaps[n.Label]; ok {
+				gapLabel = fmt.Sprintf(tr("Longest observation gap: %s to %s (%d days).", "Längste Messlücke: %s bis %s (%d Tage)."), gap.First, gap.Last, gap.Days)
+			}
+			p.text(42, y+48, 9, false, muted, gapLabel)
+			p.rule(y + 55)
 			y += 68
 		}
 	}

@@ -44,6 +44,10 @@ For trusted projects, separate accounts/networks and non-root containers are
 useful controls. A trusted Docker administrator can still control the host and
 all its containers. Use stronger isolation for mutually untrusted tenants.
 
+## Acceptance evidence
+
+Record the result of an application-specific recovery rehearsal and, where enabled, verify two independent security-key approvals for a native restore. For monitoring, follow an incident ID from detection to a fresh successful probe. For security reports, open one pinned PDF in the enrolled chat, compare its period and counts with the read-only replies and record any missing measurements. [Recovery rehearsal](RELEASE_JOBS.md#require-a-recovery-rehearsal-before-production) · [Restore approval](RELEASE_SECURITY.md#two-person-authorization-for-native-backup-restores) · [First live report](NOTIFICATIONS.md#accept-the-first-live-delivery)
+
 ## What remains manual
 
 The [setup assistant](SERVER_SETUP.md) inventories existing hosts and offers private

@@ -70,7 +70,27 @@ type dayCounts struct {
 	observed                    int
 	critical, warnings, unknown int
 }
+
+// ObservationGap describes consecutive local dates with no retained observation.
+type ObservationGap struct {
+	First string `json:"first_day"`
+	Last  string `json:"last_day"`
+	Days  int    `json:"days"`
+}
+
+type DayCoverage struct {
+	Full    int `json:"all_hosts"`
+	Partial int `json:"some_hosts"`
+	Missing int `json:"no_hosts"`
+}
+
+func (c DayCoverage) text(de bool) string {
+	return fmt.Sprintf(words(de, "Days: %d fully observed · %d partially observed · %d without observations", "Tage: %d vollständig erfasst · %d teilweise erfasst · %d ohne Messung"), c.Full, c.Partial, c.Missing)
+}
+
 type periodEvidence struct {
+	coverage   DayCoverage
+	gaps       map[string]ObservationGap
 	first, end time.Time
 	days       []dayCounts
 	byHost     map[string]int
@@ -83,7 +103,7 @@ func (r Report) period(s Schedule) periodEvidence {
 	}
 	end = time.Date(end.Year(), end.Month(), end.Day(), 0, 0, 0, 0, s.Location)
 	first := previousPeriod(end, s.Edition)
-	p := periodEvidence{first: first, end: end, byHost: map[string]int{}}
+	p := periodEvidence{first: first, end: end, byHost: map[string]int{}, gaps: map[string]ObservationGap{}}
 	for d := first; d.Before(end); d = d.AddDate(0, 0, 1) {
 		p.days = append(p.days, dayCounts{date: d})
 	}
@@ -106,15 +126,38 @@ func (r Report) period(s Schedule) periodEvidence {
 		if n.evidence != "" && len(n.Controls) == 0 && n.Source != "observer" {
 			add(securitywatch.Observation{CheckedAt: n.CheckedAt, Critical: n.Critical, Warnings: n.Warnings, Unknown: n.Unknown})
 		}
+		p.byHost[n.Label] = 0
+		var gap ObservationGap
 		for i := range p.days {
 			d := &p.days[i]
-			if h, ok := latest[d.date.Format(time.DateOnly)]; ok {
+			date := d.date.Format(time.DateOnly)
+			if h, ok := latest[date]; ok {
+				gap = ObservationGap{}
 				d.observed++
 				d.critical += h.Critical
 				d.warnings += h.Warnings
 				d.unknown += h.Unknown
 				p.byHost[n.Label]++
+			} else {
+				if gap.Days == 0 {
+					gap.First = date
+				}
+				gap.Days++
+				gap.Last = date
+				if gap.Days > p.gaps[n.Label].Days {
+					p.gaps[n.Label] = gap
+				}
 			}
+		}
+	}
+	for _, day := range p.days {
+		switch day.observed {
+		case 0:
+			p.coverage.Missing++
+		case len(r.Nodes):
+			p.coverage.Full++
+		default:
+			p.coverage.Partial++
 		}
 	}
 	return p
@@ -201,6 +244,9 @@ func (r Report) briefingText(s Schedule, language string, changed map[string]boo
 	if s.Edition != "daily" || s.TelegramPDF {
 		p := r.period(s)
 		fmt.Fprintf(&b, "%s – %s (%s)\n", p.first.Format(time.DateOnly), p.end.AddDate(0, 0, -1).Format(time.DateOnly), s.Location)
+		if s.TelegramPDF {
+			fmt.Fprintln(&b, p.coverage.text(de))
+		}
 	} else {
 		fmt.Fprintf(&b, "%s · %s\n", r.GeneratedAt.In(s.Location).Format(time.DateOnly), s.Location)
 	}

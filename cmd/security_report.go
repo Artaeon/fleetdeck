@@ -68,7 +68,7 @@ func newSecurityReportCmd() *cobra.Command {
 					_, err = cmd.OutOrStdout().Write(data)
 				}
 			} else if format == "json" {
-				if schedule.Edition == "weekly" || schedule.Edition == "monthly" {
+				if schedule.Edition != "interval" {
 					err = json.NewEncoder(cmd.OutOrStdout()).Encode(r.Week(schedule))
 				} else {
 					err = json.NewEncoder(cmd.OutOrStdout()).Encode(r)

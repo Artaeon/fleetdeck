@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/fleetdeck/fleetdeck/internal/monitor"
+	"github.com/fleetdeck/fleetdeck/internal/securitywatch"
 )
 
 type telegramDocumentChannel struct {
@@ -112,5 +113,26 @@ func TestMonthlyEvidenceUsesCompletedLocalCalendarMonth(t *testing.T) {
 		if err != nil || monitor.ValidateReportPDF(pdf) != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestCalendarCoverageAndLongestMissingRun(t *testing.T) {
+	s := calendar(t, "weekly")
+	at := time.Date(2025, 3, 31, 9, 0, 0, 0, s.Location)
+	node := func(label string, dates ...int) Node {
+		n := Node{Label: label}
+		for _, day := range dates {
+			n.history = append(n.history, securitywatch.Observation{CheckedAt: time.Date(2025, 3, day, 16, 0, 0, 0, s.Location)})
+		}
+		return n
+	}
+	r := Report{GeneratedAt: at, Nodes: []Node{node("node-a", 24, 27, 30), node("node-b", 24, 30)}}
+	review := r.Week(s)
+	if review.Coverage != (DayCoverage{Full: 2, Partial: 1, Missing: 4}) || review.LongestGaps["node-a"] != (ObservationGap{"2025-03-25", "2025-03-26", 2}) || review.LongestGaps["node-b"].Days != 5 {
+		t.Fatal(review)
+	}
+	s.TelegramPDF = true
+	if msg := r.briefingText(s, "de", nil); !strings.Contains(msg, "2 vollständig erfasst") || !strings.Contains(msg, "4 ohne Messung") {
+		t.Fatal(msg)
 	}
 }

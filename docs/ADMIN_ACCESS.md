@@ -59,6 +59,10 @@ headers, set `X-Forwarded-Proto: https`, and be listed by immediate IP in
 proxy, not each browser behind it. Local host processes remain within the trusted
 boundary. Merely deploying a proxy is not proof that MFA is enforced on every route.
 
+## Reading reports and handling incidents
+
+The per-host Monitoring page records incident IDs, checks, acknowledgements and recovery actions. Use the private Telegram reader for scan counts and report delivery status. Its service identity reads the report projection. Dashboard authorization remains responsible for operator actions. [Incident timeline](NOTIFICATIONS.md#investigate-a-monitored-application-incident) · [Reader enrollment](NOTIFICATIONS.md#read-only-commands-in-a-private-chat)
+
 ## Monitoring without an admin credential
 
 Set `FLEETDECK_METRICS_TOKEN` or `[server] metrics_token` to a separate random

@@ -120,7 +120,7 @@ func (s deliveryState) nextBriefing(name string, r Report, language string, cfg 
 	item := pendingReport{Period: key, TelegramDocument: cfg.TelegramPDF && name == "telegram"}
 	if item.TelegramDocument {
 		scanned, critical, warnings, unknown := r.currentCounts()
-		item.Counts = &monitor.TelegramCounts{AsOf: r.GeneratedAt, Hosts: len(r.Nodes), Scanned: scanned, Critical: critical, Warnings: warnings, Unknown: unknown}
+		item.Counts = &monitor.TelegramCounts{FirstDay: previousPeriod(boundary, cfg.Edition).Format(time.DateOnly), LastDay: boundary.AddDate(0, 0, -1).Format(time.DateOnly), AsOf: r.GeneratedAt, Hosts: len(r.Nodes), Scanned: scanned, Critical: critical, Warnings: warnings, Unknown: unknown}
 	}
 	var changes map[string]bool
 	if cfg.Edition == "daily" {

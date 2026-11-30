@@ -44,6 +44,31 @@ jobs:
           jq -e '[.[] | select(.type == "Checksum" and .name == "checksums.txt")] | length == 1' \
             dist/artifacts.json >/dev/null
 
+      - name: Exercise packaged calendar reports with synthetic observations
+        run: |
+          for arch in amd64 arm64; do
+            binary=$(jq -er --arg name "fleetdeck-linux-$arch" '.[] | select(.type == "Binary" and .name == $name) | .path' dist/artifacts.json)
+            install -D -m 0755 "$binary" "$RUNNER_TEMP/notification-preview/linux-$arch/fleetdeck"
+            (cd "$RUNNER_TEMP/notification-preview/linux-$arch" && sha256sum fleetdeck > SHA256SUMS)
+            git rev-parse HEAD > "$RUNNER_TEMP/notification-preview/linux-$arch/revision.txt"
+          done
+          python3 tests/integration/calendar-report.py "$RUNNER_TEMP/notification-preview/linux-amd64/fleetdeck" "$RUNNER_TEMP/calendar-report.pdf"
+      - name: Retain synthetic report for visual review
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: synthetic-calendar-report
+          path: ${{ runner.temp }}/calendar-report.pdf
+          retention-days: 2
+          if-no-files-found: error
+      - name: Retain the checked Linux snapshots for opt-in acceptance
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: notification-preview-linux
+          path: ${{ runner.temp }}/notification-preview/
+          retention-days: 2
+          if-no-files-found: error
+
   secret-scan:
     name: Public history contains no secrets
     runs-on: ubuntu-24.04

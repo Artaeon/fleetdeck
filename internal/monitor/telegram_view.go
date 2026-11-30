@@ -14,6 +14,8 @@ import (
 // The reader can access only these counts and timestamps, separately projected
 // for each destination. It never needs the private PDF or the delivery queue.
 type TelegramCounts struct {
+	FirstDay string    `json:"first_day,omitempty"`
+	LastDay  string    `json:"last_day,omitempty"`
 	AsOf     time.Time `json:"as_of"`
 	Hosts    int       `json:"hosts"`
 	Scanned  int       `json:"scanned"`
@@ -34,7 +36,17 @@ type TelegramView struct {
 func calendarEdition(v string) bool { return v == "daily" || v == "weekly" || v == "monthly" }
 
 func (n *TelegramCounts) Valid(asOf time.Time) bool {
-	return n != nil && !n.AsOf.IsZero() && !n.AsOf.After(asOf) && n.Hosts > 0 && n.Hosts <= 64 && n.Scanned >= 0 && n.Scanned <= n.Hosts && n.Critical >= 0 && n.Warnings >= 0 && n.Unknown >= 0
+	if n == nil {
+		return false
+	}
+	if n.FirstDay != "" || n.LastDay != "" {
+		first, errFirst := time.Parse(time.DateOnly, n.FirstDay)
+		last, errLast := time.Parse(time.DateOnly, n.LastDay)
+		if errFirst != nil || errLast != nil || last.Before(first) || last.Sub(first) > 30*24*time.Hour {
+			return false
+		}
+	}
+	return !n.AsOf.IsZero() && !n.AsOf.After(asOf) && n.Hosts > 0 && n.Hosts <= 64 && n.Scanned >= 0 && n.Scanned <= n.Hosts && n.Critical >= 0 && n.Warnings >= 0 && n.Unknown >= 0
 }
 
 func (v TelegramView) Valid() bool {

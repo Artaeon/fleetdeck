@@ -19,6 +19,8 @@ The host administrator has **full sudo authority**. Docker administration, arbit
 
 Mac approval and a synchronized 1Password key/passkey improve key protection but are not three independent factors or a guarantee of one-device access. Physical FIDO2 keys and a separate management network/device policy require their own enrollment and recovery tests. FleetDeck does not silently enable a second SSH factor that would lock out unattended jobs.
 
+The optional host activity relay reports the authentication methods that OpenSSH actually recorded. A key followed by a PAM success for the same connection can appear as two confirmed steps. An isolated PAM success leaves the first step unconfirmed. Verify unfamiliar logins in the private system journal. [Host activity notifications](NOTIFICATIONS.md#ssh-and-fleetdeck-activity)
+
 ## Optional authenticator code for personal SSH access
 
 `fleetdeck server ssh-mfa` supports a reversible key-plus-TOTP trial on dedicated

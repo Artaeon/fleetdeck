@@ -52,7 +52,7 @@ the separate event relay. Neither is an independent external uptime observer.
 | Command | Response |
 | --- | --- |
 | `/status` | Scan coverage and aggregate findings from the most recently issued report with a confirmed pin. Includes its issue time and flags snapshots older than 26 hours. |
-| `/berichte` or `/reports` | Last confirmed pin and pending delivery for each edition. An evaluation older than two hours is marked overdue. |
+| `/berichte` or `/reports` | Covered dates, last confirmed pin and pending delivery for each edition. Older checkpoints display dates after the next new PDF. An evaluation older than two hours is marked overdue. |
 | `/hilfe`, `/help` or `/start` | Available commands. |
 
 Use a dedicated FleetDeck bot in the private chat. The Bot API token grants the holder the bot’s Telegram permissions, including posting and pinning. The local reader account only receives the summary files and its own cursor in addition to that credential. Run one reader per bot token. The reader uses Telegram long polling and requires a bot with no active webhook or competing poller. Enroll a numeric Telegram user ID in a direct conversation. FleetDeck verifies both the sender and the private chat against that same ID. It ignores group, forwarded, edited, stale and unrecognized commands, including commands with arguments. The service limits replies to one every three seconds and checkpoints updates before replying. If delivery of a reply fails, send the query again.
@@ -66,6 +66,12 @@ Use a dedicated FleetDeck bot in the private chat. The Bot API token grants the 
 
 2. Enable PDF delivery and publish the count files from the scheduled reports. The reader only needs these group-readable summaries, its own cursor and its bot credential. Configure the same verified private bot and chat for both services. A destination change hides the old summaries. Group or channel report destinations cannot enroll a command reader for a different chat. [Report configuration](SECURITY_REPORTS.md#telegram-pdfs-and-pins)
 3. Set `TELEGRAM_READER_ID=123456789` to the verified private user's ID in a root-owned mode-0600 `/etc/fleetdeck/notifications/telegram-reader.env`. Install the sample unit, then run `systemctl daemon-reload` and `systemctl enable --now fleetdeck-telegram-commands.service`. It reads the root-owned JSON credential through systemd and needs zero supplementary journal, Docker or sudo groups. Its command handler has no shell, deployment or SSH approval operation. [Command reader service](../deploy/notifications/fleetdeck-telegram-commands.service)
+
+### Accept the first live delivery
+
+1. Confirm the report service names the intended private bot credential, enrolled inputs and timezone. Run the existing daily service once at or after its configured issue hour. Its checkpoint prevents a second delivery for a period already completed.
+2. Open the document in the enrolled chat and check its first and last covered dates. Verify it appears in the chat’s pinned messages. The reporting host’s `fleetdeck security report-status --delivery-state /var/lib/fleetdeck-briefing-daily/state.json` shows pending work and the last successful handoff. A pin receipt records Telegram’s confirmation at the time of delivery.
+3. In the enrolled human account, send `/status`. After the response, allow three seconds and send `/berichte`. Check the counts against the PDF and the period against the pin. The reader’s private cursor records `last_status_reply` and `last_reports_reply` after Telegram accepts the respective replies. An empty field means no successful reply has been recorded by this version. Human receipt is confirmed in the chat.
 
 ## Durable health alerts
 
