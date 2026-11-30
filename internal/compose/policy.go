@@ -102,6 +102,10 @@ func CheckPlan(ctx context.Context, dir, file string) error {
 	if err != nil {
 		return err
 	}
+	return ValidatePlan(data, dir)
+}
+
+func ValidatePlan(data []byte, dir string) error {
 	var m Model
 	if json.Unmarshal(data, &m) != nil || len(m.Services) == 0 {
 		return fmt.Errorf("invalid resolved Compose model")

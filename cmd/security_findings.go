@@ -3,6 +3,7 @@ package cmd
 import (
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"github.com/fleetdeck/fleetdeck/internal/securitywatch"
 	"github.com/spf13/cobra"
@@ -10,7 +11,7 @@ import (
 
 // Read the last private observation without contacting Docker, registries or the network.
 func init() {
-	var path, project string
+	var path, project, metadataPath string
 	c := &cobra.Command{Use: "findings", Short: "Show private service findings and package evidence from a saved security check", Args: cobra.NoArgs,
 		PersistentPreRun: func(*cobra.Command, []string) {},
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -41,12 +42,23 @@ func init() {
 					cases = append(cases, v)
 				}
 			}
-			output := map[string]any{"checked_at": state.Report.CheckedAt, "inventory": state.Report.Inventory, "images": images, "containers": containers, "service_cases": cases, "service_cases_limited": state.CasesLimited}
+			var meta securitywatch.TriageMetadata
+			if metadataPath != "" {
+				meta, err = securitywatch.ReadTriageMetadata(metadataPath)
+				if err != nil {
+					return err
+				}
+			}
+			now := time.Now().UTC()
+			actions, top := securitywatch.Prioritize(containers, images, meta, now)
+			age := now.Sub(state.Report.CheckedAt)
+			output := map[string]any{"generated_at": now, "observation_stale": age < 0 || age > 26*time.Hour, "top_actions": top, "actions": actions, "checked_at": state.Report.CheckedAt, "inventory": state.Report.Inventory, "images": images, "containers": containers, "service_cases": cases, "service_cases_limited": state.CasesLimited}
 			enc := json.NewEncoder(cmd.OutOrStdout())
 			enc.SetIndent("", "  ")
 			return enc.Encode(output)
 		}}
 	c.Flags().StringVar(&path, "state-file", "", "Private security check state file")
+	c.Flags().StringVar(&metadataPath, "triage-file", "", "Private JSON service ownership and dated finding exceptions")
 	c.Flags().StringVar(&project, "project", "", "Filter by the exact Compose project label")
 	_ = c.MarkFlagRequired("state-file")
 	securityCmd.AddCommand(c)

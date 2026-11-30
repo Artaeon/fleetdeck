@@ -4,8 +4,7 @@ FleetDeck's dashboard can perform privileged deployments and restore data. Its
 default listener is private `127.0.0.1:8420`; it is not started by installing the
 CLI. Keep it on a management network or use an SSH tunnel. The
 [Authelia OIDC integration](AUTHELIA.md) provides verified browser MFA and admin
-group authorization; enrollment and recovery are handled by Authelia. There is
-no native identity provider or granular per-project role system. A long
+group authorization. Authelia handles enrollment and recovery. Local dashboard operators can be restricted to individual projects. A long
 API token plus a software client certificate is layered access control, not a
 claim of hardware-backed multi-factor authentication.
 
@@ -99,3 +98,32 @@ wrong-usage and untrusted certificates. No private keys are shipped in fixtures.
 
 References: [Go TLS](https://pkg.go.dev/crypto/tls#Config),
 [Prometheus HTTP/TLS configuration](https://prometheus.io/docs/prometheus/latest/configuration/configuration/).
+
+## Project grants for the local OIDC dashboard
+
+```toml
+[[server.oidc.project_grants]]
+project = "calendar"
+group = "calendar-observers"
+role = "view"
+
+[[server.oidc.project_grants]]
+project = "calendar"
+group = "calendar-testers"
+role = "staging"
+
+[audit]
+enabled = true
+require_acknowledgement = true
+```
+
+| Role | Allowed operations on the named project |
+| --- | --- |
+| view | Read metadata, environments, health, backup inventory and deployment status |
+| staging | Submit a bounded manifest to the project's staging target and allowlisted image repositories |
+| production | Deploy the registered project or start, stop and restart its services |
+| restore | Restore a backup belonging to this project |
+
+Group names match exactly. All roles include project visibility. Multiple grants combine. The configured admin group retains full control. Project grants apply to the local OIDC dashboard. Machine admin tokens still have full local authority.
+
+Submit a staging manifest on the project page or through `POST /api/projects/{name}/staging-release`. Configure the release target and its component image allowlist first. The local audit file records the OIDC subject, project, operation, request ID and HTTP outcome for authenticated changes. Enabling acknowledgement requires a successful synchronous intent write before execution. The deployment record supplies the final outcome for asynchronous requests.

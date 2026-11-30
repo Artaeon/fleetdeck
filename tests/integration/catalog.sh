@@ -55,7 +55,7 @@ wait_for_probe() {
 booking_api() {
     local addr=$1 resource=$2
     shift 2
-    curl -fsS -u administrator:administrator -H 'Content-Type: application/json' "$@" "http://$addr/index.php/api/v1$resource"
+    curl -fsS -H "Authorization: Bearer $fixture_password" -H 'Content-Type: application/json' "$@" "http://$addr/index.php/api/v1$resource"
 }
 kuma() {
     compose exec -T -e FIXTURE_PASSWORD="$fixture_password" -e FIXTURE_OPERATION="$1" app node -
@@ -80,6 +80,10 @@ esac
 compose up -d --build --wait --wait-timeout 240
 if [[ "$recipe" == easyappointments ]]; then
     compose exec -T app php index.php console install
+    compose exec -T mysql sh -ec 'MYSQL_PWD="$MYSQL_PASSWORD" mysql --user="$MYSQL_USER" "$MYSQL_DATABASE"' <<SQL
+DELETE FROM ea_settings WHERE name='api_token';
+INSERT INTO ea_settings (name, value) VALUES ('api_token','$fixture_password');
+SQL
     addr=$(compose port app "$port")
     customer=$(booking_api "$addr" /customers | jq -er '.[0].id')
     service=$(booking_api "$addr" /services | jq -er '.[0].id')

@@ -135,12 +135,13 @@ func (db *DB) SetDeploymentCommit(id, sha string) error {
 }
 
 type RuntimeEvidence struct {
-	CheckedAt time.Time         `json:"checked_at"`
-	Outcome   string            `json:"outcome"`
-	Images    map[string]string `json:"images"`
+	ModelSHA256 string            `json:"model_sha256,omitempty"`
+	CheckedAt   time.Time         `json:"checked_at"`
+	Outcome     string            `json:"outcome"`
+	Images      map[string]string `json:"images"`
 }
 
-func (db *DB) FinishWebDeployment(d *Deployment, status, message, projectStatus string, images map[string]string) error {
+func (db *DB) FinishWebDeployment(d *Deployment, status, message, projectStatus string, images map[string]string, modelSHA string) error {
 	tx, err := db.conn.Begin()
 	if err != nil {
 		return err
@@ -166,7 +167,7 @@ func (db *DB) FinishWebDeployment(d *Deployment, status, message, projectStatus 
 		if status == "failed" {
 			outcome = "runtime_restored"
 		}
-		data, err := json.Marshal(RuntimeEvidence{at, outcome, images})
+		data, err := json.Marshal(RuntimeEvidence{CheckedAt: at, Outcome: outcome, Images: images, ModelSHA256: modelSHA})
 		if err != nil {
 			return err
 		}

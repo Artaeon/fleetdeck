@@ -1,6 +1,7 @@
 package backup
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/fleetdeck/fleetdeck/internal/compose"
 	"github.com/fleetdeck/fleetdeck/internal/project"
 	"github.com/fleetdeck/fleetdeck/internal/ui"
 )
@@ -256,6 +258,9 @@ func startDBContainer(projectPath, componentName string) error {
 		return fmt.Errorf("invalid DB component name %q", componentName)
 	}
 	serviceName := parts[0]
+	if err := compose.CheckPlan(context.Background(), projectPath, ""); err != nil {
+		return fmt.Errorf("database restore policy: %w", err)
+	}
 
 	cmd := exec.Command("docker", "compose", "up", "-d", serviceName)
 	cmd.Dir = projectPath

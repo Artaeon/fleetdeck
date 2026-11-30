@@ -58,3 +58,25 @@ Declare a trusted migration service with `restart: "no"`, the label
 and accepts only an explicit exit code of zero as completed. Missing exit codes,
 failed jobs and ordinary stopped services remain unhealthy. Do not put this label
 on a long-running application to suppress its failures.
+
+## App catalog
+
+```sh
+fleetdeck create status --template gatus --domain status.example.org --skip-github
+fleetdeck start status
+```
+
+| Template | Stage | Persistent data | Container port |
+| --- | --- | --- | --- |
+| Gatus | Pilot | SQLite history volume and the project's gatus.yaml | 8080 |
+| Easy!Appointments | Pilot | Private MySQL and application storage | 80 |
+| Uptime Kuma | Pilot | SQLite and monitor data in /app/data | 3001 |
+| Cal.diy | Lab | Private PostgreSQL and Redis | 3000 |
+
+On a configured host, run `docker compose port app PORT` in the project directory to find the assigned loopback port. Use an SSH tunnel for initial setup. Configure the pilot's admin account before setting `FLEETDECK_PUBLIC=true` in its private `.env` and recreating the service. Easy!Appointments generates links for the configured HTTPS domain. Use a private HTTPS route for its web installer. Its upstream console seed is used only in the disposable CI fixture.
+
+The Cal.diy lab requires an operator-reviewed image repository and its 64-character SHA-256 digest in `CALDIY_REPOSITORY` and `CALDIY_SHA256`. Generate the image for the intended public URL and follow its migration requirements. The recipe generates fresh database, authentication and encryption secrets. TLS routing stays disabled for this lab.
+
+The catalog CI job restores into a separate Compose project with fresh named volumes. For operational backups, retain configuration, secrets, named volumes and database exports together. Perform a recovery drill with the external backup store and ingress used by the intended deployment.
+
+[Gatus](https://github.com/TwiN/gatus) · [Easy!Appointments](https://github.com/alextselegidis/easyappointments) · [Uptime Kuma](https://github.com/louislam/uptime-kuma) · [Cal.diy](https://github.com/calcom/cal.diy)

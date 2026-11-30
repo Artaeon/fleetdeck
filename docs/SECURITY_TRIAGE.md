@@ -76,3 +76,28 @@ hide vendor-ignored CVEs. Never use broad ignore rules to make a dashboard green
 See [protected project updates](PROJECT_DEPLOY.md),
 [recovery](EXISTING_SERVER_MIGRATION.md) and the optional
 [non-root PostgreSQL recipe](../deploy/postgres/README.md).
+
+## Follow a finding across image replacement
+
+```sh
+fleetdeck security findings --state-file /private/path/security-state.json --project calendar
+```
+
+The private view joins Compose project and service labels to the observed container and image IDs. Trivy supplies the vulnerability ID, installed package and fixed versions when available. An empty fixed version means the source supplied no candidate fix. Case identity is the project, service and finding within this host's private state file. Each retained case includes its first and last observation in UTC.
+
+`observed` records an affected image. `not_observed` covers missing services, incomplete inventory, failed scans, mixed replica images and disappearance without a checked replacement. `replacement_scan_clear` requires a complete inventory, a single different image across all observed replicas of that service and a successful scan without the finding. Application behaviour and restore integrity require their own checks. Private state marks omitted package details and limited case history. Old state files acquire evidence through subsequent scans.
+
+New observer exports distinguish runtime-critical findings from other runtime findings. Older observations may lack that split. Historical warning totals reflect the reporting version used at collection time.
+
+Pass `--triage-file /private/path/triage.json` to enrich the private report with an owner, environment and operator-assessed exposure. Use a private file (0600) under a private directory (0700). A minimal file looks like this.
+
+```json
+{
+  "services": [
+    {"project":"calendar","service":"app","owner":"scheduling","environment":"staging","exposure":"private"}
+  ],
+  "exceptions": []
+}
+```
+
+Each exception names a `project`, `service`, `finding`, exact `image`, `owner`, `reason` and UTC `expires` timestamp. Deferred actions remain in the full list. Expiration returns them to the priorities. The top three current actions use severity first, then public exposure and availability of a package fix. The report includes its source observation time and marks observations older than 26 hours as stale.

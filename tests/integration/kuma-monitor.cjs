@@ -17,7 +17,7 @@ socket.on("connect", async () => {
         await call("login", { username, password });
         if (process.env.FIXTURE_OPERATION === "create") {
             await call("add", { type: "http", name: "FleetDeck fixture", url: "http://127.0.0.1:3001/",
-                interval: 20, retryInterval: 20, maxretries: 0, timeout: 5, accepted_statuscodes: ["200-299"], method: "GET" });
+                conditions: [], rabbitmqNodes: [], grpcMetadata: {}, interval: 20, retryInterval: 20, maxretries: 0, timeout: 5, accepted_statuscodes: ["200-299"], method: "GET" });
         }
         const result = await call("getMonitor", 1);
         assert.equal(result.monitor.name, "FleetDeck fixture");

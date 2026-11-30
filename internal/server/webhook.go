@@ -249,7 +249,12 @@ func (s *Server) runDeployment(ctx context.Context, p *db.Project, fullSHA, shor
 		return
 	}
 
-	previous, err := captureRollback(ctx, p.ProjectPath)
+	lastEvidence, err := s.db.LastRuntimeEvidence(p.ID)
+	if err != nil {
+		fail("Cannot read previous runtime evidence.")
+		return
+	}
+	previous, err := captureRollback(ctx, p.ProjectPath, lastEvidence)
 	if err != nil {
 		fail(err.Error())
 		return
@@ -282,7 +287,7 @@ func (s *Server) runDeployment(ctx context.Context, p *db.Project, fullSHA, shor
 		return
 	}
 	inspectCtx, cancelInspect := context.WithTimeout(ctx, time.Minute)
-	expected, err := candidateImages(inspectCtx, p.ProjectPath, previous.name)
+	expected, modelSHA, err := candidateImages(inspectCtx, p.ProjectPath, previous.name)
 	cancelInspect()
 	if err != nil {
 		fail(err.Error())
@@ -341,7 +346,7 @@ func (s *Server) runDeployment(ctx context.Context, p *db.Project, fullSHA, shor
 			fmt.Fprintf(&logBuf, "Verified running image %s %s\n", svc, id)
 		}
 		logBuf.WriteString("\nDeployment successful!\n")
-		s.finishWebDeployment(dep, "success", logBuf.String(), images)
+		s.finishWebDeployment(dep, "success", logBuf.String(), images, modelSHA)
 		return
 	}
 
@@ -364,6 +369,12 @@ func waitForHealthy(ctx context.Context, dir string, timeout time.Duration) *hea
 	for {
 		r, err := health.CheckProjectContext(ctx, dir)
 		if err == nil {
+			for _, svc := range r.Services {
+				if !svc.ReadinessProbe {
+					r.Healthy = false
+					r.Errors = append(r.Errors, svc.Name+" lacks a readiness probe")
+				}
+			}
 			last = r
 			if r.Healthy {
 				return r
@@ -380,16 +391,16 @@ func waitForHealthy(ctx context.Context, dir string, timeout time.Duration) *hea
 }
 
 func (s *Server) finishDeployment(dep *db.Deployment, status, logOutput, projectName string) {
-	s.finishWebDeployment(dep, status, logOutput, nil)
+	s.finishWebDeployment(dep, status, logOutput, nil, "")
 }
 
-func (s *Server) finishWebDeployment(dep *db.Deployment, status, message string, images map[string]string) {
+func (s *Server) finishWebDeployment(dep *db.Deployment, status, message string, images map[string]string, modelSHA string) {
 	projectStatus := "error"
 	if status == "success" || len(images) > 0 {
 		projectStatus = "running"
 	}
 	dep.Status = "failed"
-	if err := s.db.FinishWebDeployment(dep, status, message, projectStatus, images); err != nil {
+	if err := s.db.FinishWebDeployment(dep, status, message, projectStatus, images, modelSHA); err != nil {
 		log.Printf("cannot durably finish deployment %s: %v", dep.ID, err)
 		return
 	}

@@ -153,3 +153,7 @@ migration plan and a real restore drill.
 The Docker tests exercise an initial seed, preservation of server secrets during
 an update, a real PostgreSQL dump, a persistent volume, source/image recovery and
 refusal when the database cannot be backed up. They use disposable synthetic data.
+
+## Dashboard and webhook deployments
+
+The web runner verifies the tracked Git revision and resolves local image identities after pulling dependencies and building. All services must report a successful Docker health probe or successful completion as an explicitly labelled one-shot task. Set the application's health command to a real readiness endpoint. A failed first deployment records a failure. After a runtime rollback, FleetDeck checks the previous image identities and health before recording restoration. The last verification timestamp in the dashboard identifies the observation. A database migration or recovery of external files requires separate backup and application evidence.

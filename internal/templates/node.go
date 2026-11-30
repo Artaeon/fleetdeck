@@ -25,6 +25,11 @@ CMD ["node", "dist/index.js"]
 services:
   app:
     build: .
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
     image: {{.Name}}:local
     container_name: {{.Name}}-app
     restart: always

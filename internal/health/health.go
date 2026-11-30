@@ -12,9 +12,10 @@ import (
 
 // ServiceHealth describes the health state of a single container/service.
 type ServiceHealth struct {
-	Name   string `json:"name"`
-	Status string `json:"status"` // human-readable status line (e.g. "Up 2 minutes")
-	Health string `json:"health"` // "healthy", "unhealthy", "restarting", "unknown"
+	ReadinessProbe bool   `json:"readiness_probe"`
+	Name           string `json:"name"`
+	Status         string `json:"status"` // human-readable status line (e.g. "Up 2 minutes")
+	Health         string `json:"health"` // "healthy", "unhealthy", "restarting", "unknown"
 }
 
 // HealthReport is the aggregate health state of a project's containers.
@@ -94,9 +95,10 @@ func ParseHealthReport(rawJSON string) (*HealthReport, error) {
 	for _, e := range entries {
 		health := classifyHealth(e)
 		svc := ServiceHealth{
-			Name:   e.Name,
-			Status: e.Status,
-			Health: health,
+			ReadinessProbe: e.Health != "" || health == "completed",
+			Name:           e.Name,
+			Status:         e.Status,
+			Health:         health,
 		}
 		report.Services = append(report.Services, svc)
 

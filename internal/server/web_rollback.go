@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +16,8 @@ import (
 	"github.com/fleetdeck/fleetdeck/internal/compose"
 	"github.com/fleetdeck/fleetdeck/internal/db"
 )
+
+var errStoppedService = errors.New("existing service is stopped")
 
 var commitIdentity = regexp.MustCompile("^(?:[a-f0-9]{40}|[a-f0-9]{64})$")
 var imageIdentity = regexp.MustCompile("^sha256:[a-f0-9]{64}$")
@@ -32,9 +35,10 @@ func readCommit(ctx context.Context, dir string) (string, error) {
 
 // Keep resolved configuration (which may contain credentials) in memory only.
 type webRollback struct {
-	name   string
-	model  []byte
-	images map[string]string
+	name        string
+	fingerprint string
+	model       []byte
+	images      map[string]string
 }
 
 func runningImages(ctx context.Context, dir string) (map[string]string, error) {
@@ -70,7 +74,7 @@ func runningImages(ctx context.Context, dir string) (map[string]string, error) {
 			return nil, errors.New("invalid container image identity")
 		}
 		if fields[2] != "running" && !(fields[2] == "exited" && len(fields) == 4 && fields[3] == "oneshot") {
-			return nil, errors.New("existing project includes a stopped service; review its intended state")
+			return nil, errStoppedService
 		}
 		if old, ok := images[fields[0]]; ok && old != fields[1] {
 			return nil, errors.New("replicas have different image identities")
@@ -80,14 +84,24 @@ func runningImages(ctx context.Context, dir string) (map[string]string, error) {
 	return images, nil
 }
 
-func captureRollback(ctx context.Context, dir string) (webRollback, error) {
+func captureRollback(ctx context.Context, dir string, evidence *db.RuntimeEvidence) (webRollback, error) {
 	result := webRollback{}
 	images, err := runningImages(ctx, dir)
+	if errors.Is(err, errStoppedService) {
+		return result, nil
+	}
 	if err != nil || len(images) == 0 {
 		return result, err
 	}
 	data, err := compose.Resolved(ctx, dir, "")
 	if err != nil {
+		return result, err
+	}
+	result.fingerprint = fmt.Sprintf("%x", sha256.Sum256(data))
+	if evidence != nil && evidence.ModelSHA256 != "" && (evidence.ModelSHA256 != result.fingerprint || !maps.Equal(evidence.Images, images)) {
+		return webRollback{}, nil
+	}
+	if err := compose.ValidatePlan(data, dir); err != nil {
 		return result, err
 	}
 	var model map[string]json.RawMessage
@@ -123,17 +137,17 @@ func captureRollback(ctx context.Context, dir string) (webRollback, error) {
 
 // Resolve each built or pulled reference before startup. Compose must start those
 // exact local images even if a concurrent deployment moves a shared tag.
-func candidateImages(ctx context.Context, dir, previousName string) (map[string]string, error) {
+func candidateImages(ctx context.Context, dir, previousName string) (map[string]string, string, error) {
 	data, err := compose.Resolved(ctx, dir, "")
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	var plan compose.Model
 	if json.Unmarshal(data, &plan) != nil || plan.Name == "" || len(plan.Services) == 0 {
-		return nil, errors.New("invalid candidate Compose model")
+		return nil, "", errors.New("invalid candidate Compose model")
 	}
 	if previousName != "" && previousName != plan.Name {
-		return nil, errors.New("changing a running Compose project name requires a separate deployment")
+		return nil, "", errors.New("changing a running Compose project name requires a separate deployment")
 	}
 	ids := make(map[string]string, len(plan.Services))
 	for name, service := range plan.Services {
@@ -142,22 +156,22 @@ func candidateImages(ctx context.Context, dir, previousName string) (map[string]
 			ref = plan.Name + "-" + name
 		}
 		if ref == "" {
-			return nil, fmt.Errorf("missing candidate image for %s", name)
+			return nil, "", fmt.Errorf("missing candidate image for %s", name)
 		}
 		cmd := exec.CommandContext(ctx, "docker", "image", "inspect", "--format", "{{.Id}}", "--", ref)
 		out, err := cmd.Output()
 		id := strings.TrimSpace(string(out))
 		if err != nil || !imageIdentity.MatchString(id) {
-			return nil, fmt.Errorf("cannot resolve candidate image for %s", name)
+			return nil, "", fmt.Errorf("cannot resolve candidate image for %s", name)
 		}
 		ids[name] = id
 	}
-	return ids, nil
+	return ids, fmt.Sprintf("%x", sha256.Sum256(data)), nil
 }
 
 func (s *Server) finishWebRecovery(dep *db.Deployment, p *db.Project, old webRollback, log *strings.Builder) {
 	if len(old.images) == 0 {
-		log.WriteString("Deployment failed; no prior runtime available for rollback.\n")
+		log.WriteString("Deployment failed; no verified previous runtime configuration available for rollback.\n")
 	} else {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
@@ -175,7 +189,7 @@ func (s *Server) finishWebRecovery(dep *db.Deployment, p *db.Project, old webRol
 				for name, id := range images {
 					fmt.Fprintf(log, "Restored image %s %s\n", name, id)
 				}
-				s.finishWebDeployment(dep, "failed", log.String()+"Previous runtime images and health verified. Database contents require their own restore evidence.\n", images)
+				s.finishWebDeployment(dep, "failed", log.String()+"Previous runtime images and health verified. Database contents require their own restore evidence.\n", images, old.fingerprint)
 				return
 			}
 		}
