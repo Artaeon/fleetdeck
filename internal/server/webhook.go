@@ -77,19 +77,6 @@ func (s *Server) handleGitHubWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Dedupe redeliveries by X-GitHub-Delivery. GitHub retries webhooks
-	// when our response times out, which is routine for multi-minute
-	// deploys — without this check we'd start a second parallel deploy
-	// of the same commit every 10 seconds until the first one finished.
-	if deliveryID := r.Header.Get("X-GitHub-Delivery"); s.webhookDedup != nil && s.webhookDedup.seenRecently(deliveryID) {
-		writeJSON(w, map[string]string{
-			"status":   "ignored",
-			"reason":   "duplicate delivery",
-			"delivery": deliveryID,
-		})
-		return
-	}
-
 	var payload githubPushPayload
 	if err := json.Unmarshal(body, &payload); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON payload")
@@ -118,26 +105,46 @@ func (s *Server) handleGitHubWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	commitSHA := payload.After
-	if len(commitSHA) > 12 {
-		commitSHA = commitSHA[:12]
+	if !commitIdentity.MatchString(payload.After) {
+		writeError(w, http.StatusBadRequest, "invalid deployment commit identity")
+		return
 	}
+	r.SetPathValue("name", project.Name)
+	s.auditMutation(w, r, "github-webhook", func(w http.ResponseWriter, r *http.Request) {
+		// Dedupe redeliveries by X-GitHub-Delivery. GitHub retries webhooks
+		// when our response times out, which is routine for multi-minute
+		// deploys — without this check we'd start a second parallel deploy
+		// of the same commit every 10 seconds until the first one finished.
+		if deliveryID := r.Header.Get("X-GitHub-Delivery"); s.webhookDedup != nil && s.webhookDedup.seenRecently(deliveryID) {
+			writeJSON(w, map[string]string{
+				"status":   "ignored",
+				"reason":   "duplicate delivery",
+				"delivery": deliveryID,
+			})
+			return
+		}
 
-	// Start async deployment, tracked via asyncJobs so Shutdown waits
-	// for it before closing the DB handle. The context is the server's
-	// shutdownCtx, which runDeployment threads through to every
-	// exec.CommandContext so a SIGTERM mid-deploy cancels git / docker
-	// subprocesses instead of letting them run to completion against
-	// a DB that is about to close.
-	p := project
-	sha := payload.After
-	s.goAsyncJob(func(ctx context.Context) { s.runDeployment(ctx, p, sha, commitSHA) })
+		commitSHA := payload.After
+		if len(commitSHA) > 12 {
+			commitSHA = commitSHA[:12]
+		}
 
-	writeJSON(w, map[string]string{
-		"status":      "deploying",
-		"project":     project.Name,
-		"commit":      commitSHA,
-		"environment": targetEnv,
+		// Start async deployment, tracked via asyncJobs so Shutdown waits
+		// for it before closing the DB handle. The context is the server's
+		// shutdownCtx, which runDeployment threads through to every
+		// exec.CommandContext so a SIGTERM mid-deploy cancels git / docker
+		// subprocesses instead of letting them run to completion against
+		// a DB that is about to close.
+		p := project
+		sha := payload.After
+		s.goAsyncJob(func(ctx context.Context) { s.runDeployment(ctx, p, sha, commitSHA) })
+
+		writeJSON(w, map[string]string{
+			"status":      "deploying",
+			"project":     project.Name,
+			"commit":      commitSHA,
+			"environment": targetEnv,
+		})
 	})
 }
 

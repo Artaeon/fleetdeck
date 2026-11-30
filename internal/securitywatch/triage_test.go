@@ -1,6 +1,8 @@
 package securitywatch
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -18,5 +20,17 @@ func TestTriageExceptionsRequireExactImageAndExpire(t *testing.T) {
 	_, top = Prioritize(cs, imgs, meta, now.Add(time.Hour))
 	if len(top) != 2 {
 		t.Fatal("expired exception suppressed a finding")
+	}
+}
+
+func TestKEVCatalogRequiresCompleteIdentities(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "catalog.json")
+	data := `{"catalogVersion":"2025.01","dateReleased":"2025-01-01T12:00:00Z","count":1,"vulnerabilities":[{"cveID":"CVE-2025-1234"}]}`
+	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ids, source, err := ReadKEV(path)
+	if err != nil || !ids["CVE-2025-1234"] || source.Version != "2025.01" {
+		t.Fatal(source, err)
 	}
 }

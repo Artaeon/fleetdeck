@@ -861,12 +861,13 @@ code {
 .justify-between { justify-content: space-between; }
 
 /* Responsive */
+.mobile-nav-toggle { display: none; }
 @media (max-width: 1024px) {
-    .sidebar {
-        transform: translateX(-100%);
-        transition: transform 0.3s ease;
-    }
-    .sidebar.open { transform: translateX(0); }
+    .app { flex-direction: column; }
+    .mobile-nav-toggle { display: inline-flex; align-self: flex-start; margin: 12px 20px 0; }
+    .sidebar { display: none; position: static; width: 100%; max-height: 60vh; }
+    .sidebar.open { display: flex; }
+    .sidebar-header { display: none; }
     .content { margin-left: 0; }
     .content-body { padding: 20px; }
     .content-header { padding: 20px 20px 0; }
@@ -1362,7 +1363,7 @@ const appJS = `
         html += '<div class="form-group"><label class="form-label">Name</label>';
         html += '<input class="form-input" name="name" placeholder="my-app" required></div>';
         html += '<div class="form-group"><label class="form-label">Domain</label>';
-        html += '<input class="form-input" name="domain" placeholder="myapp.example.com"></div>';
+        html += '<input class="form-input" name="domain" placeholder="myapp.example.com" required></div>';
         html += '<div class="form-group"><label class="form-label">Template</label>';
         html += '<select class="form-select" name="template" id="create-template-select">';
         html += '<option value="">Loading...</option></select></div>';
@@ -1385,7 +1386,7 @@ const appJS = `
                     var opt = document.createElement('option');
                     opt.value = templates[i].name || templates[i];
                     opt.textContent = templates[i].name || templates[i];
-                    if (selected && opt.value === selected) opt.selected = true;
+                    if (opt.value === (selected || 'custom')) opt.selected = true;
                     sel.appendChild(opt);
                 }
             }
@@ -1429,11 +1430,14 @@ const appJS = `
         });
 
         state.refreshTimer = setInterval(function() {
+            if (location.hash !== '#/project/' + name || document.querySelector('#modal-backdrop:not(.hidden), .slide-panel.open')) return;
+            var active = document.querySelector('.tab-content.active');
+            if (!active) return;
+            if (active.id === 'tab-health') { window.__loadHealth(name); return; }
+            if (active.id === 'tab-envs') { window.__loadEnvs(name); return; }
+            if (active.id !== 'tab-overview' || document.getElementById('content-body').contains(document.activeElement)) return;
             api('GET', '/api/projects/' + name).then(function(project) {
-                // Only update if still on same page
-                if (location.hash === '#/project/' + name && document.querySelector('#tab-overview.active') && !document.querySelector('.modal, .panel.open') && !document.getElementById('content-body').contains(document.activeElement)) {
-                    renderProjectDetailContent(project);
-                }
+                if (location.hash === '#/project/' + name && document.querySelector('#tab-overview.active')) renderProjectDetailContent(project);
             }).catch(function() {});
         }, 10000);
     }
@@ -1691,7 +1695,8 @@ const appJS = `
     window.__loadHealth = function(name) {
         var el = document.getElementById('health-content');
         api('GET', '/api/projects/' + name + '/health').then(function(data) {
-            var html = detailItem('Status', data.healthy ? 'healthy' : 'unhealthy');
+            var verified = (data.services || []).every(function(svc) { return svc.readiness_probe; });
+            var html = detailItem('Status', data.healthy ? (verified ? 'healthy' : 'running, readiness unverified') : 'unhealthy');
             (data.services || []).forEach(function(svc) {
                 html += detailItem(svc.name, svc.health + ' · ' + svc.status);
             });
@@ -2034,6 +2039,8 @@ const appJS = `
                 if (desc) {
                     html += '<div class="project-card-meta"><span>' + escapeHTML(desc) + '</span></div>';
                 }
+                if (t.version && t.license) html += '<div class="project-card-meta">' + escapeHTML(t.version) + ' · ' + escapeHTML(t.license) + '</div>';
+                if (t.upstream && t.upstream.startsWith('https://github.com/')) html += '<a href="' + escapeHTML(t.upstream) + '" target="_blank" rel="noopener noreferrer">Upstream project</a>';
                 if (t.stage) { html += '<button type="button" class="btn btn-secondary" data-action="openCreateProject" data-name="' + escapeHTML(name) + '">Create project</button>'; }
                 if (t.port) {
                     html += '<div class="project-card-meta" style="margin-top:8px"><span>Ports: ' + escapeHTML(String(t.port)) + '</span></div>';
@@ -2150,6 +2157,22 @@ const appJS = `
             toast('Staging release applied', 'success');
         } catch (err) { toast(err.message, 'error'); }
         input.value = '';
+    });
+    var menuToggle = document.getElementById('mobile-nav-toggle');
+    var sidebar = document.getElementById('sidebar');
+    function setMenuOpen(open) {
+        sidebar.classList.toggle('open', open);
+        menuToggle.setAttribute('aria-expanded', String(open));
+    }
+    menuToggle.addEventListener('click', function() { setMenuOpen(!sidebar.classList.contains('open')); });
+    sidebar.addEventListener('click', function(event) {
+        if (event.target.closest('a')) setMenuOpen(false);
+    });
+    document.addEventListener('keydown', function(event) {
+        if (event.key === 'Escape' && sidebar.classList.contains('open')) {
+            setMenuOpen(false);
+            menuToggle.focus();
+        }
     });
     window.addEventListener('hashchange', navigate);
     document.addEventListener('DOMContentLoaded', function() {

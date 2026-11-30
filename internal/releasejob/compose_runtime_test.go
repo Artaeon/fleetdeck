@@ -42,6 +42,9 @@ func (r *commandRunnerStub) Run(_ context.Context, directory, executable string,
 	if r.failAt > 0 && len(r.calls) == r.failAt {
 		return "", errors.New("forced command failure")
 	}
+	if len(args) >= 3 && strings.Join(args[len(args)-3:], " ") == "config --format json" {
+		return `{"name":"fixture","services":{"api":{"image":"fixture/api"},"web":{"image":"fixture/web"}}}`, nil
+	}
 	if len(args) >= 2 && args[len(args)-2] == "config" && args[len(args)-1] == "--services" {
 		if r.servicesOutput != "" {
 			return r.servicesOutput, nil

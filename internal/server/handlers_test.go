@@ -376,7 +376,7 @@ func TestHandleGitHubWebhookPushToMainMatchesProject(t *testing.T) {
 		Status:      "running",
 	})
 
-	body := `{"ref":"refs/heads/main","after":"abcdef1234567890abcdef","repository":{"full_name":"org/webhook-app"}}`
+	body := `{"ref":"refs/heads/main","after":"abcdef1234567890abcdef000000000000000000","repository":{"full_name":"org/webhook-app"}}`
 	req := signedWebhookRequest(t, body, "push")
 	w := httptest.NewRecorder()
 	srv.server.Handler.ServeHTTP(w, req)
@@ -413,7 +413,7 @@ func TestHandleGitHubWebhookPushToMasterBranch(t *testing.T) {
 		Template:    "node",
 	})
 
-	body := `{"ref":"refs/heads/master","after":"fedcba9876543210fedc","repository":{"full_name":"org/master-app"}}`
+	body := `{"ref":"refs/heads/master","after":"fedcba9876543210fedc00000000000000000000","repository":{"full_name":"org/master-app"}}`
 	req := signedWebhookRequest(t, body, "push")
 	w := httptest.NewRecorder()
 	srv.server.Handler.ServeHTTP(w, req)
@@ -507,11 +507,8 @@ func TestHandleGitHubWebhookShortCommitSHA(t *testing.T) {
 	w := httptest.NewRecorder()
 	srv.server.Handler.ServeHTTP(w, req)
 
-	var resp map[string]string
-	json.NewDecoder(w.Body).Decode(&resp)
-	// Short SHA (<=12 chars) is kept as-is
-	if resp["commit"] != "abc123" {
-		t.Errorf("expected commit=abc123 (not truncated), got %q", resp["commit"])
+	if w.Code != http.StatusBadRequest {
+		t.Errorf("short revision accepted: %d", w.Code)
 	}
 }
 
@@ -529,7 +526,7 @@ func TestHandleGitHubWebhookWithValidHMACMatchingProject(t *testing.T) {
 		Template:    "node",
 	})
 
-	body := `{"ref":"refs/heads/main","after":"abc123def456789","repository":{"full_name":"org/hmac-app"}}`
+	body := `{"ref":"refs/heads/main","after":"abc123def4567890000000000000000000000000","repository":{"full_name":"org/hmac-app"}}`
 
 	mac := hmac.New(sha256.New, []byte("test-webhook-secret"))
 	mac.Write([]byte(body))

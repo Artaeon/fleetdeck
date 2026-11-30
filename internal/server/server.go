@@ -776,19 +776,14 @@ func (s *Server) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	keepData := r.URL.Query().Get("keep-data") == "true"
+	keepData := r.URL.Query().Get("keep-data") == "true" || !project.OwnsDirectory(p)
 
-	// Stop containers
-	if _, statErr := os.Lstat(p.ProjectPath); !os.IsNotExist(statErr) || p.Status != "deleting" {
-		if err := project.ComposeDown(p.ProjectPath); err != nil {
-			writeError(w, http.StatusConflict, "could not stop project; registration retained")
-			return
-		}
-		if err := s.db.UpdateProjectStatus(name, "deleting"); err != nil {
-			writeError(w, 500, "cannot record stopped project")
-			return
-		}
+	release, err := project.PrepareRemoval(s.db, p)
+	if err != nil {
+		writeError(w, http.StatusConflict, "cannot confirm stopped project; registration retained")
+		return
 	}
+	defer release()
 
 	// Remove data unless asked to keep it
 	if !keepData {
@@ -799,7 +794,7 @@ func (s *Server) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Remove from database
-	if err := s.db.DeleteProject(name); err != nil {
+	if err := s.db.DeleteProjectIfID(name, p.ID); err != nil {
 		writeError(w, http.StatusInternalServerError, fmt.Sprintf("deleting from database: %v", err))
 		return
 	}

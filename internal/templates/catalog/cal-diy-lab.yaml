@@ -14,9 +14,16 @@ services:
       NEXTAUTH_SECRET: ${AUTH_SECRET:?required}
       CALENDSO_ENCRYPTION_KEY: ${ENCRYPTION_KEY:?required}
       CALCOM_TELEMETRY_DISABLED: "1"
+      DATABASE_HOST: postgres:5432
       DATABASE_URL: postgresql://calendar:${DB_PASSWORD:?required}@postgres:5432/calendar
       DATABASE_DIRECT_URL: postgresql://calendar:${DB_PASSWORD:?required}@postgres:5432/calendar
       REDIS_URL: redis://redis:6379
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/auth/login',{redirect:'manual'}).then(r=>process.exit(r.status>=200&&r.status<400?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      start_period: 150s
+      retries: 15
     depends_on:
       postgres: {condition: service_healthy}
       redis: {condition: service_healthy}

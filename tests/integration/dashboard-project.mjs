@@ -1,0 +1,37 @@
+import assert from 'node:assert/strict';
+import {pathToFileURL} from 'node:url';
+const {chromium} = await import(pathToFileURL(process.env.FLEETDECK_PLAYWRIGHT_MODULE));
+const origin = process.env.FLEETDECK_UI_TEST_URL;
+assert.equal(new URL(origin).hostname,'127.0.0.1');
+const browser = await chromium.launch({headless:true,executablePath:process.env.FLEETDECK_BROWSER_EXECUTABLE||undefined});
+try {
+  const page = await browser.newPage({viewport:{width:1024,height:768}});
+  const errors=[];
+  page.on('pageerror', e=>errors.push(e.message));
+  await page.goto(origin);
+  await page.locator('[name=token]').fill(process.env.FLEETDECK_FIXTURE_TOKEN);
+  await page.locator('button[type=submit]').click();
+  await page.locator('.stats-grid').waitFor();
+  await page.getByRole('button',{name:'Menu',exact:true}).click();
+  await page.getByRole('link',{name:'Templates',exact:true}).click();
+  const card=page.locator('.project-card').filter({has:page.getByText('easyappointments',{exact:true})});
+  await card.getByRole('button',{name:'Create project'}).click();
+  const form=page.locator('#create-project-form');
+  await form.locator('option[value=easyappointments]').waitFor({state:'attached'});
+  assert.equal(await form.locator('select').inputValue(),'easyappointments');
+  await form.locator('[name=name]').fill('calendar');
+  await form.locator('[name=domain]').fill('calendar.example.test');
+  await form.locator('[name=github_repo]').fill('example/calendar');
+  await form.locator('[type=submit]').click();
+  await page.locator('#create-project-form').waitFor({state:'hidden'});
+  await page.getByRole('button',{name:'Menu',exact:true}).click();
+  await page.getByRole('link',{name:'Projects',exact:true}).click();
+  await page.getByText('calendar',{exact:true}).first().click();
+  await page.getByRole('button',{name:'Environments',exact:true}).click();
+  await page.getByText('No deployment environments configured.').waitFor();
+  await page.getByRole('button',{name:'Health',exact:true}).click();
+  await page.getByText('calendar-app',{exact:true}).waitFor();
+  await page.waitForResponse(r=>r.url().endsWith('/calendar/health'),{timeout:16000});
+  assert.equal(await page.locator('#tab-health.active').count(),1);
+  assert.deepEqual(errors,[]);
+} finally {await browser.close();}

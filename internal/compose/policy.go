@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -13,7 +14,19 @@ import (
 )
 
 type ServiceModel struct {
-	Image  string            `json:"image"`
+	Image       string `json:"image"`
+	User        string `json:"user"`
+	ReadOnly    bool   `json:"read_only"`
+	Healthcheck *struct {
+		Test    []string
+		Disable bool
+	} `json:"healthcheck"`
+	Ports []struct {
+		HostIP    string `json:"host_ip"`
+		Target    int
+		Published string
+		Protocol  string
+	} `json:"ports"`
 	Labels map[string]string `json:"labels"`
 	Build  *struct {
 		Context    string `json:"context"`
@@ -33,11 +46,46 @@ type ServiceModel struct {
 	SecurityOpt []string          `json:"security_opt"`
 }
 type Model struct {
+	Volumes map[string]struct {
+		DriverOpts map[string]string `json:"driver_opts"`
+	} `json:"volumes"`
 	Name     string                  `json:"name"`
 	Services map[string]ServiceModel `json:"services"`
 }
 
+// Resolve existing path components, including symlinks in the parent of a
+// not-yet-created mount. The project directory itself may have a canonical alias.
+func projectPath(stage, path string, allowRoot bool) bool {
+	rel, err := filepath.Rel(stage, path)
+	if err != nil || !filepath.IsLocal(rel) || (!allowRoot && rel == ".") {
+		return false
+	}
+	root, err := filepath.EvalSymlinks(stage)
+	if err != nil {
+		return false
+	}
+	for current := path; ; current = filepath.Dir(current) {
+		resolved, err := filepath.EvalSymlinks(current)
+		if err == nil {
+			rel, err = filepath.Rel(root, resolved)
+			return err == nil && filepath.IsLocal(rel)
+		}
+		if !os.IsNotExist(err) || current == stage || current == filepath.Dir(current) {
+			return false
+		}
+		if info, err := os.Lstat(current); err == nil && info.Mode()&os.ModeSymlink != 0 {
+			return false
+		}
+	}
+}
+
 func ValidateRuntime(m Model, stage string) error {
+	for name, v := range m.Volumes {
+		if len(v.DriverOpts) > 0 {
+			return fmt.Errorf("volume %s uses host-specific driver options and requires separate review", name)
+		}
+	}
+
 	for name, s := range m.Services {
 		if s.Privileged || s.NetworkMode == "host" || s.PID == "host" || s.IPC == "host" || len(s.Devices) > 0 || len(s.CapAdd) > 0 {
 			return fmt.Errorf("service %s requests privileged host access; use a separately reviewed deployment", name)
@@ -49,8 +97,7 @@ func ValidateRuntime(m Model, stage string) error {
 		}
 		for _, v := range s.Volumes {
 			if v.Type == "bind" {
-				rel, err := filepath.Rel(stage, v.Source)
-				if err != nil || !filepath.IsLocal(rel) || rel == "." {
+				if !projectPath(stage, v.Source, false) {
 					return fmt.Errorf("service %s bind mount escapes its project", name)
 				}
 				if filepath.Base(v.Source) == "docker.sock" {
@@ -59,8 +106,7 @@ func ValidateRuntime(m Model, stage string) error {
 			}
 		}
 		if s.Build != nil {
-			rel, err := filepath.Rel(stage, s.Build.Context)
-			if err != nil || !filepath.IsLocal(rel) {
+			if !projectPath(stage, s.Build.Context, true) {
 				return fmt.Errorf("service %s build context escapes its project", name)
 			}
 		}

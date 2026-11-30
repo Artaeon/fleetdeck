@@ -43,7 +43,8 @@ func DeleteLinuxUser(projectName string) error {
 		return nil // user doesn't exist, nothing to do
 	}
 
-	cmd := exec.Command("userdel", "--remove", username)
+	// Directory cleanup is explicit and limited to the registered project path.
+	cmd := exec.Command("userdel", username)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("deleting user %s: %s: %w", username, strings.TrimSpace(string(out)), err)
 	}

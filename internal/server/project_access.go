@@ -98,13 +98,17 @@ func (s *Server) authenticatedRequest(w http.ResponseWriter, r *http.Request, ne
 		}
 		r = r.WithContext(context.WithValue(r.Context(), operatorKey{}, entry))
 	}
-	if r.Method == http.MethodGet || r.Method == http.MethodHead || r.URL.Path == "/logout" || !s.cfg.Audit.Enabled {
-		next(w, r)
-		return
-	}
 	actor := entry.subject
 	if actor == "" {
 		actor = "admin-token"
+	}
+	s.auditMutation(w, r, actor, next)
+}
+
+func (s *Server) auditMutation(w http.ResponseWriter, r *http.Request, actor string, next http.HandlerFunc) {
+	if r.Method == http.MethodGet || r.Method == http.MethodHead || r.URL.Path == "/logout" || !s.cfg.Audit.Enabled {
+		next(w, r)
+		return
 	}
 	target := r.PathValue("name")
 	operation := strings.TrimPrefix(r.Pattern, r.Method+" ")

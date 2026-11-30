@@ -53,13 +53,19 @@ type Container struct {
 	ImageID  string    `json:"image_id"`
 	Findings []Finding `json:"findings"`
 }
+type ScannerInfo struct {
+	Status            string     `json:"status"`
+	Version           string     `json:"version,omitempty"`
+	DatabaseUpdatedAt *time.Time `json:"database_updated_at,omitempty"`
+}
 type Report struct {
-	CheckedAt  time.Time   `json:"checked_at"`
-	Release    Check       `json:"release"`
-	Host       Check       `json:"host"`
-	Inventory  Check       `json:"inventory"`
-	Images     []Image     `json:"images"`
-	Containers []Container `json:"containers"`
+	Scanner    *ScannerInfo `json:"scanner,omitempty"`
+	CheckedAt  time.Time    `json:"checked_at"`
+	Release    Check        `json:"release"`
+	Host       Check        `json:"host"`
+	Inventory  Check        `json:"inventory"`
+	Images     []Image      `json:"images"`
+	Containers []Container  `json:"containers"`
 }
 type Runner interface {
 	Run(context.Context, string, ...string) ([]byte, error)
@@ -220,6 +226,7 @@ func (c *Checker) Run(ctx context.Context, repository, installed string) Report 
 		report.Inventory = Check{Status: "unknown", Code: "image_limit_exceeded"}
 		return report
 	}
+	report.Scanner = c.scannerInfo(ctx)
 	remaining := 800 // Bound private evidence retained in the current state file.
 	for _, id := range list {
 		image := c.scan(ctx, id)
@@ -232,6 +239,30 @@ func (c *Checker) Run(ctx context.Context, repository, installed string) Report 
 	}
 	sort.Slice(report.Containers, func(i, j int) bool { return report.Containers[i].ID < report.Containers[j].ID })
 	return report
+}
+func (c *Checker) scannerInfo(ctx context.Context) *ScannerInfo {
+	result := &ScannerInfo{Status: "unknown"}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	raw, err := c.Runner.Run(ctx, "trivy", "version", "--format", "json")
+	if err != nil {
+		return result
+	}
+	var info struct {
+		Version         string
+		VulnerabilityDB struct{ UpdatedAt time.Time }
+	}
+	if json.Unmarshal(raw, &info) != nil || !releasePattern.MatchString(info.Version) {
+		return result
+	}
+	result.Version = info.Version
+	t := info.VulnerabilityDB.UpdatedAt.UTC()
+	if t.IsZero() || t.After(c.Now().Add(time.Minute)) {
+		return result
+	}
+	result.DatabaseUpdatedAt = &t
+	result.Status = "reported"
+	return result
 }
 func (c *Checker) release(ctx context.Context, repo, installed string) Check {
 	if c.SourceBranch != "" {

@@ -90,7 +90,9 @@ func (db *DB) UpdateProjectStatus(name, status string) error {
 	return nil
 }
 
-func (db *DB) DeleteProject(name string) error {
+func (db *DB) DeleteProject(name string) error { return db.DeleteProjectIfID(name, "") }
+
+func (db *DB) DeleteProjectIfID(name, expectedID string) error {
 	tx, err := db.conn.Begin()
 	if err != nil {
 		return err
@@ -105,6 +107,9 @@ func (db *DB) DeleteProject(name string) error {
 		return err
 	}
 
+	if expectedID != "" && expectedID != id {
+		return fmt.Errorf("project identity changed before deletion")
+	}
 	if _, err := tx.Exec(`DELETE FROM secrets WHERE project_id = ?`, id); err != nil {
 		return err
 	}

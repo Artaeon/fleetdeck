@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/fleetdeck/fleetdeck/internal/compose"
 	"github.com/fleetdeck/fleetdeck/internal/config"
 )
 
@@ -198,7 +199,11 @@ func (r *ComposeRuntime) Preflight(
 	preflightTarget := target
 	preflightTarget.override = preflightOverride
 	args := composeArgs(preflightTarget)
-	if _, err := r.commands.Run(ctx, target.project.Path, "docker", append(args, "config", "--quiet")...); err != nil {
+	resolved, err := r.commands.Run(ctx, target.project.Path, "docker", append(args, "config", "--format", "json")...)
+	if err != nil {
+		return PreflightEvidence{}, err
+	}
+	if err := compose.ValidatePlan([]byte(resolved), target.projectPath); err != nil {
 		return PreflightEvidence{}, err
 	}
 	servicesOutput, err := r.commands.Run(ctx, target.project.Path, "docker", append(args, "config", "--services")...)

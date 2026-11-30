@@ -16,7 +16,7 @@ cd "$scratch/source"
 [[ $(git rev-parse HEAD) == "$source_commit" ]]
 echo '7b81e16c885ac4a80a63183d917a2ff59da468bc4af3f6be36eb43907b299dd9  Dockerfile' | sha256sum -c -
 sed -e "s|node:22 AS|node:22@$node_digest AS|g" -e 's/npx turbo prune/npx --yes turbo@2.7.1 prune/' Dockerfile > "$scratch/Dockerfile"
-docker buildx build --load --iidfile "$scratch/id" --file "$scratch/Dockerfile" \
+docker buildx build --load --tag "fleetdeck-cal-diy-lab:$source_commit" --iidfile "$scratch/id" --file "$scratch/Dockerfile" \
     --build-arg NEXT_PUBLIC_WEBAPP_URL="$1" --build-arg CALCOM_TELEMETRY_DISABLED=1 \
     --build-arg DATABASE_URL=postgresql://build:build@localhost:5432/build .
 id=$(cat "$scratch/id")

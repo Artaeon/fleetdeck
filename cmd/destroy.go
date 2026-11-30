@@ -43,23 +43,26 @@ var destroyCmd = &cobra.Command{
 		autoSnapshot(name, "destroy")
 
 		totalSteps := 4
-		var warnings []string
 
 		// Step 1: Stop containers
 		ui.Step(1, totalSteps, "Stopping containers...")
-		if err := project.ComposeDown(p.ProjectPath); err != nil {
-			return fmt.Errorf("stopping containers: %w", err)
-		} else {
-			ui.Success("Containers stopped")
+		release, err := project.PrepareRemoval(d, p)
+		if err != nil {
+			return err
 		}
+		defer release()
+		ui.Success("Containers stopped")
 
 		// Step 2: Delete GitHub repo if needed
-		if p.GitHubRepo != "" && p.Source != "dashboard" && !keepRepo {
+		if p.GitHubRepo != "" && p.Source == "created" && !keepRepo {
 			ui.Step(2, totalSteps, "Deleting GitHub repository...")
 			if err := project.DeleteGitHubRepo(p.GitHubRepo); err != nil {
-				warnings = append(warnings, fmt.Sprintf("deleting GitHub repo: %v", err))
-				ui.Warn("Could not delete GitHub repo: %v", err)
+				return fmt.Errorf("deleting GitHub repository: %w", err)
 			} else {
+				p.GitHubRepo = ""
+				if err := d.UpdateProject(p); err != nil {
+					return fmt.Errorf("recording repository deletion: %w", err)
+				}
 				ui.Success("GitHub repository deleted")
 			}
 		} else {
@@ -67,15 +70,14 @@ var destroyCmd = &cobra.Command{
 		}
 
 		// Step 3: Remove data/user
-		if !keepData {
+		if !keepData && project.OwnsDirectory(p) {
 			ui.Step(3, totalSteps, "Removing project data and user...")
 			if err := os.RemoveAll(p.ProjectPath); err != nil {
 				return fmt.Errorf("removing directory: %w", err)
 			}
 			if p.Source == "created" && p.LinuxUser == project.LinuxUserName(name) {
 				if err := project.DeleteLinuxUser(name); err != nil {
-					warnings = append(warnings, fmt.Sprintf("deleting user: %v", err))
-					ui.Warn("Could not delete Linux user: %v", err)
+					return fmt.Errorf("removing project user: %w", err)
 				}
 			}
 			ui.Success("Project data removed")
@@ -85,24 +87,11 @@ var destroyCmd = &cobra.Command{
 
 		// Step 4: Remove from database
 		ui.Step(4, totalSteps, "Removing from database...")
-		if err := d.DeleteProject(name); err != nil {
-			warnings = append(warnings, fmt.Sprintf("database deletion: %v", err))
-			ui.Warn("Could not remove from database: %v", err)
-		} else {
-			ui.Success("Removed from database")
+		if err := d.DeleteProjectIfID(name, p.ID); err != nil {
+			return fmt.Errorf("removing registry entry: %w", err)
 		}
-
-		fmt.Println()
-		if len(warnings) > 0 {
-			audit.Log("project.destroy", name, fmt.Sprintf("destroyed with %d warnings", len(warnings)), true)
-			ui.Warn("Project %s destroyed with %d warnings:", ui.Bold(name), len(warnings))
-			for _, w := range warnings {
-				ui.Warn("  - %s", w)
-			}
-		} else {
-			audit.Log("project.destroy", name, "destroyed cleanly", true)
-			ui.Success("Project %s destroyed", ui.Bold(name))
-		}
+		audit.Log("project.destroy", name, "destroyed cleanly", true)
+		ui.Success("Project %s destroyed", ui.Bold(name))
 		return nil
 	},
 }

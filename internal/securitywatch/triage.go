@@ -2,9 +2,13 @@ package securitywatch
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"os"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -15,6 +19,7 @@ import (
 
 // TriageMetadata belongs to the local operator. It never enters watcher notifications or observer exports.
 type TriageMetadata struct {
+	KEV        map[string]bool    `json:"-"`
 	Services   []ServiceOwner     `json:"services"`
 	Exceptions []FindingException `json:"exceptions"`
 }
@@ -65,7 +70,45 @@ func ReadTriageMetadata(path string) (TriageMetadata, error) {
 	return m, nil
 }
 
+type KEVSource struct {
+	Version  string    `json:"version"`
+	Released time.Time `json:"released_at"`
+	SHA256   string    `json:"sha256"`
+}
+
+func ReadKEV(path string) (map[string]bool, *KEVSource, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, (16<<20)+1))
+	if err != nil || len(data) > 16<<20 {
+		return nil, nil, errors.New("cannot read bounded KEV catalog")
+	}
+	var c struct {
+		CatalogVersion  string
+		DateReleased    time.Time
+		Count           int
+		Vulnerabilities []struct{ CVEID string }
+	}
+	if json.Unmarshal(data, &c) != nil || c.CatalogVersion == "" || len(c.CatalogVersion) > 64 || c.DateReleased.IsZero() || c.DateReleased.After(time.Now().Add(time.Minute)) || len(c.Vulnerabilities) == 0 || len(c.Vulnerabilities) != c.Count {
+		return nil, nil, errors.New("incomplete KEV catalog")
+	}
+	ids := map[string]bool{}
+	for _, v := range c.Vulnerabilities {
+		if !cveID.MatchString(v.CVEID) || ids[v.CVEID] {
+			return nil, nil, errors.New("invalid or duplicate KEV identifier")
+		}
+		ids[v.CVEID] = true
+	}
+	return ids, &KEVSource{Version: c.CatalogVersion, Released: c.DateReleased.UTC(), SHA256: fmt.Sprintf("%x", sha256.Sum256(data))}, nil
+}
+
+var cveID = regexp.MustCompile(`^CVE-[0-9]{4}-[0-9]{4,}$`)
+
 type Action struct {
+	KEVListed *bool `json:"kev_listed,omitempty"`
 	ServiceOwner
 	Finding      string            `json:"finding"`
 	Image        string            `json:"image"`
@@ -113,7 +156,12 @@ func Prioritize(containers []Container, images []Image, meta TriageMetadata, now
 				}
 				seen[key] = true
 				ex := exceptions[key]
-				actions = append(actions, Action{ServiceOwner: owner, Finding: f.ID, Image: c.ImageID, Severity: f.Severity, Source: source, FixAvailable: fixes[[2]string{c.ImageID, f.ID}], Exception: ex, Deferred: ex != nil && now.Before(ex.Expires)})
+				var kev *bool
+				if meta.KEV != nil && cveID.MatchString(f.ID) {
+					listed := meta.KEV[f.ID]
+					kev = &listed
+				}
+				actions = append(actions, Action{KEVListed: kev, ServiceOwner: owner, Finding: f.ID, Image: c.ImageID, Severity: f.Severity, Source: source, FixAvailable: fixes[[2]string{c.ImageID, f.ID}], Exception: ex, Deferred: ex != nil && now.Before(ex.Expires)})
 			}
 		}
 		add("docker_inspect", c.Findings)
@@ -125,6 +173,11 @@ func Prioritize(containers []Container, images []Image, meta TriageMetadata, now
 		a, b := actions[i], actions[j]
 		if a.Deferred != b.Deferred {
 			return !a.Deferred
+		}
+		aListed := a.KEVListed != nil && *a.KEVListed
+		bListed := b.KEVListed != nil && *b.KEVListed
+		if aListed != bListed {
+			return aListed
 		}
 		if a.Severity != b.Severity {
 			return a.Severity < b.Severity

@@ -53,6 +53,7 @@ const appHTML = `<!DOCTYPE html>
 </head>
 <body>
     <div class="app">
+        <button type="button" class="btn mobile-nav-toggle" id="mobile-nav-toggle" aria-expanded="false" aria-controls="sidebar">Menu</button>
         <aside class="sidebar" id="sidebar">
             <div class="sidebar-header">
                 <div class="sidebar-logo">

@@ -157,3 +157,7 @@ refusal when the database cannot be backed up. They use disposable synthetic dat
 ## Dashboard and webhook deployments
 
 The web runner verifies the tracked Git revision and resolves local image identities after pulling dependencies and building. All services must report a successful Docker health probe or successful completion as an explicitly labelled one-shot task. Set the application's health command to a real readiness endpoint. A failed first deployment records a failure. After a runtime rollback, FleetDeck checks the previous image identities and health before recording restoration. The last verification timestamp in the dashboard identifies the observation. A database migration or recovery of external files requires separate backup and application evidence.
+
+Use `fleetdeck deploy plan --dir /path/to/project` for a local read-only review of the resolved Compose project, published ports, image references, user, healthcheck and security options. An absent Compose setting is distinguished from an inherited image default. The command returns a failing exit code if the runtime policy rejects the plan.
+
+Destroying an imported or discovered project stops its Compose stack and removes its FleetDeck registration. The original project directory and Linux account are kept.
