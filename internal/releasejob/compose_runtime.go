@@ -275,7 +275,12 @@ func (r *ComposeRuntime) Apply(ctx context.Context, request Request) (ApplyEvide
 	args := composeArgs(target)
 	migrationApplied := false
 	if request.Migration.Mode == "preflight-and-apply" {
-		migrationArgs := append(append(args, "run", "--rm", "--no-deps", target.policy.MigrationService), target.policy.MigrationArgs...)
+		migrationArgs := append(args, "run", "--rm", "--no-deps")
+		if program := target.policy.MigrationEntrypoint; program != "" {
+			migrationArgs = append(migrationArgs, "--entrypoint", program)
+		}
+		migrationArgs = append(migrationArgs, target.policy.MigrationService)
+		migrationArgs = append(migrationArgs, target.policy.MigrationArgs...)
 		if _, err := r.commands.Run(ctx, target.project.Path, "docker", migrationArgs...); err != nil {
 			return ApplyEvidence{}, err
 		}

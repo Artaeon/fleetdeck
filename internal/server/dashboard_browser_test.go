@@ -6,6 +6,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+
+	"github.com/fleetdeck/fleetdeck/internal/config"
+	"github.com/fleetdeck/fleetdeck/internal/db"
 )
 
 func TestDashboardProjectBrowser(t *testing.T) {
@@ -20,6 +23,14 @@ func TestDashboardProjectBrowser(t *testing.T) {
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	srv, _ := setupAuthTestServer(t)
 	setupIncidentFixture(t, srv)
+	srv.cfg.Backup.RestoreApproval = &config.RestoreApprovalPolicy{}
+	protected := &db.Project{Name: "gate-test", Domain: "gate.example.test", ProjectPath: t.TempDir()}
+	if err := srv.db.CreateProject(protected); err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.db.CreateBackupRecord(&db.BackupRecord{ID: "123e4567-e89b-42d3-a456-426614174000", ProjectID: protected.ID, Path: t.TempDir(), SizeBytes: 42}); err != nil {
+		t.Fatal(err)
+	}
 	token, err := GenerateAPIToken()
 	if err != nil {
 		t.Fatal(err)

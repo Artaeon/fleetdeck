@@ -936,7 +936,9 @@ const appJS = `
     // -----------------------------------------------------------------------
     // Slide Panel
     // -----------------------------------------------------------------------
+    var panelFrame = 0;
     function openPanel(title, contentHTML) {
+        cancelAnimationFrame(panelFrame);
         var panel = document.getElementById('slide-panel');
         panel.classList.remove('hidden');
         panel.innerHTML =
@@ -945,16 +947,17 @@ const appJS = `
                 '<button class="panel-close" data-action="closePanel">&times;</button>' +
             '</div>' +
             '<div class="panel-body">' + contentHTML + '</div>';
-        requestAnimationFrame(function() {
+        panelFrame = requestAnimationFrame(function() {
             panel.classList.add('open');
         });
     }
 
     function closePanel() {
+        cancelAnimationFrame(panelFrame);
         incidentRequest++;
         var panel = document.getElementById('slide-panel');
         panel.classList.remove('open');
-        setTimeout(function() { panel.classList.add('hidden'); }, 300);
+        setTimeout(function() { if (!panel.classList.contains('open')) panel.classList.add('hidden'); }, 300);
     }
     window.__closePanel = closePanel;
 
@@ -1679,7 +1682,7 @@ const appJS = `
                 var b = backups[i];
                 html += '<tr><td class="text-secondary">' + escapeHTML(b.id || '').substring(0, 8) + '</td>';
                 html += '<td>' + escapeHTML(b.type) + '</td>';
-                html += '<td>' + escapeHTML(b.size) + '</td>';
+                html += '<td>' + escapeHTML(b.size_human) + '</td>';
                 html += '<td class="text-secondary">' + timeAgo(b.created_at) + '</td>';
                 if (projectPermissions.restore) html += '<td><button class="btn btn-ghost btn-sm" data-action="restoreBackup" data-approval="' + (b.approval_required === true) + '" data-name="' + escapeHTML(name) + '" data-backup="' + escapeHTML(b.id) + '">Restore</button></td>';
                 html += '</tr>';
@@ -2241,7 +2244,7 @@ const appJS = `
             menuToggle.focus();
         }
     });
-    window.addEventListener('hashchange', navigate);
+    window.addEventListener('hashchange', function() { closePanel(); closeModal(); navigate(); });
     document.addEventListener('DOMContentLoaded', function() {
         api('GET', '/api/access').then(function(access) {
             projectScoped = access.project_scoped;

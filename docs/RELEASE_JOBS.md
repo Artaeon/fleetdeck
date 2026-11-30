@@ -261,6 +261,8 @@ worker_key = "ssh-ed25519 <worker-public-key>"
 
 Every release to this target must identify the current release. After preflight and verification of the fresh encrypted offsite backup, FleetDeck asks a dedicated Linux VM to restore it, run the candidate and switch back to the previous version on the **same migrated data**. This also applies to jobs that declare no migration. Unavailable workers, invalid signatures, mismatched work, failed checks and failed cleanup stop the job before the production apply step. Use the immutable release path for enrolled projects. The source deploy CLI, receiver, direct migration, dashboard deployment and GitHub push deployment reject enrolled project names.
 
+If an application image starts its server unconditionally, set `migration_entrypoint` on the release target to an absolute executable inside the migration image. For example, `migration_entrypoint = "/usr/local/bin/php"` and `migration_args = ["artisan", "migrate", "--force"]` run that program with those arguments. The target policy supplies the entrypoint to both production and the rehearsal.
+
 The transport is a fixed root-owned executable on the production host. It accepts one JSON request on stdin and returns one JSON receipt on stdout. A typical transport execs SSH with a pinned host key, batch mode, no forwarding and an account restricted to a single forced command. On the separate worker that command invokes:
 
 ```sh
@@ -271,7 +273,7 @@ fleetdeck release rehearse --target calendar-prod --project calendar \
 
 Give the receiver a private Ed25519 key and the root-owned, site-specific adapter. Keep the key file private and its directories root-owned and protected against writes by other users. Enroll the public key independently on the production host. Limit the worker's access to a read-only offsite backup, test credentials and disposable storage. Isolate networks, databases and queues, and disable real email, payments and webhooks on the copy. The worker signs the result of the configured adapter. Its key, adapter and isolation settings are part of the trust boundary. The different Linux boot identifiers detect accidental same-kernel execution.
 
-FleetDeck invokes each adapter phase separately with the phase name as its only argument and the same request on stdin. Validate the backup ID, manifest digest, target, image mapping and migration command against local enrollment. Use the challenge to namespace disposable resources. Serialize access to shared resources, make cleanup idempotent and expire orphaned resources after a worker crash.
+FleetDeck invokes each adapter phase separately with the phase name as its only argument and the same request on stdin. Validate the backup ID, manifest digest, target, image mapping and migration command against local enrollment. Use the challenge to namespace disposable resources. FleetDeck permits one active rehearsal per worker key. Serialize any resources shared across worker keys, make cleanup idempotent and expire orphaned resources after a worker crash.
 
 | Phase | What the adapter must establish |
 | --- | --- |
@@ -282,4 +284,4 @@ FleetDeck invokes each adapter phase separately with the phase name as its only 
 | `check-previous` | Read the candidate's write, commit another record with the previous release and verify it. |
 | `cleanup` | Remove disposable runtimes, data and credentials for this challenge. FleetDeck also invokes this phase after a failed check. |
 
-The transport has a 20-minute deadline. The worker allows 18 minutes for the five checks and a separate minute for cleanup. A successful job stores the challenge, work digest, worker boot digest, signature, worker key fingerprint, restore duration and total rehearsal duration. Receive timings describe the rehearsal, not a production outage. The two-host CI drill exercises an Easy!Appointments upgrade and an additive MySQL migration through the application booking API. Other applications supply their own data and read/write checks.
+The transport has a 20-minute deadline. The worker allows 18 minutes for the five checks and a separate minute for cleanup. A successful job stores the challenge, work digest, worker boot digest, signature, worker key fingerprint, restore duration and total rehearsal duration. The recorded durations measure work on the rehearsal VM. The two-host CI drill exercises an Easy!Appointments upgrade and an additive MySQL migration through the application booking API. Other applications supply their own data and read/write checks.

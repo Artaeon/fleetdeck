@@ -10,6 +10,7 @@ import (
 
 	"github.com/fleetdeck/fleetdeck/internal/config"
 	"github.com/fleetdeck/fleetdeck/internal/db"
+	"github.com/fleetdeck/fleetdeck/internal/deploy"
 	"github.com/google/uuid"
 	"github.com/hiddeco/sshsig"
 	"golang.org/x/crypto/ssh"
@@ -124,7 +125,7 @@ func ApproveRestore(cfg *config.Config, d *db.DB, id string, armor []byte) (stri
 	if err != nil {
 		return "", err
 	}
-	return owner, d.SignRestoreRequest(id, binding, fp, owner)
+	return owner, d.SignRestoreRequest(id, binding, fp, owner, string(sshsig.Armor(sig)))
 }
 
 // RestoreRegistered is the common entry point for all native project restores.
@@ -134,7 +135,12 @@ func RestoreRegistered(cfg *config.Config, d *db.DB, p *db.Project, b *db.Backup
 	}
 	o.ManifestSHA256 = b.ManifestSHA256
 	if cfg.Backup.RestoreApproval != nil {
-		if approval == "" {
+		// Reject unknown or spent requests before touching the backup store.
+		// Consumption below still checks the binding and quorum atomically.
+		if uuid.Validate(approval) != nil {
+			return ErrRestoreApproval
+		}
+		if _, err := d.RestoreRequest(approval); err != nil {
 			return ErrRestoreApproval
 		}
 		action, err := boundRestore(cfg, p, b, o)
@@ -152,6 +158,11 @@ func RestoreRegistered(cfg *config.Config, d *db.DB, p *db.Project, b *db.Backup
 	} else if approval != "" {
 		return ErrRestoreApproval
 	}
+	lock, err := deploy.AcquireLock(p.ProjectPath)
+	if err != nil {
+		return fmt.Errorf("cannot lock project for restore: %w", err)
+	}
+	defer lock.Release()
 	if snapshotTrigger != "" {
 		if _, err := CreateBackup(cfg, d, p, "snapshot", snapshotTrigger, Options{}); err != nil {
 			return fmt.Errorf("creating safety snapshot before restore: %w", err)

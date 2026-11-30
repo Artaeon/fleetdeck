@@ -344,6 +344,7 @@ func (db *DB) migrate() error {
 		`CREATE TABLE IF NOT EXISTS restore_requests (
   id TEXT PRIMARY KEY, document BLOB NOT NULL, binding TEXT NOT NULL, expires INTEGER NOT NULL, consumed INTEGER
  )`,
+		`CREATE INDEX IF NOT EXISTS idx_restore_requests_expires ON restore_requests(expires)`,
 		`CREATE TABLE IF NOT EXISTS restore_signers (
   request_id TEXT NOT NULL REFERENCES restore_requests(id) ON DELETE CASCADE,
   fingerprint TEXT NOT NULL, principal TEXT NOT NULL,
@@ -387,6 +388,8 @@ func (db *DB) migrate() error {
 
 	// Column additions for existing databases (safe to re-run)
 	alterStatements := []string{
+		`ALTER TABLE restore_signers ADD COLUMN signature TEXT`,
+		`ALTER TABLE restore_signers ADD COLUMN signed_at INTEGER`,
 		`ALTER TABLE backups ADD COLUMN manifest_sha256 TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE projects ADD COLUMN source TEXT DEFAULT 'created'`,
 		`ALTER TABLE projects ADD COLUMN server_id TEXT DEFAULT ''`,

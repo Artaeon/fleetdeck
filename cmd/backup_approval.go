@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -60,5 +61,12 @@ func init() {
 		_, err = fmt.Fprintln(cmd.OutOrStdout(), "Approval recorded for", owner)
 		return err
 	}}
-	backupCmd.AddCommand(prepare, approve)
+	status := &cobra.Command{Use: "restore-status <request-id>", Short: "Show the signed request, recorded approvals and consumption state as JSON", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		report, err := openDB().RestoreApprovalStatus(args[0])
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(cmd.OutOrStdout()).Encode(report)
+	}}
+	backupCmd.AddCommand(prepare, approve, status)
 }

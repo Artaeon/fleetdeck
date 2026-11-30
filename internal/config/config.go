@@ -167,6 +167,7 @@ type ReleaseTargetConfig struct {
 	Profile             string            `toml:"profile"`
 	ComposeFile         string            `toml:"compose_file"`
 	MigrationService    string            `toml:"migration_service"`
+	MigrationEntrypoint string            `toml:"migration_entrypoint"`
 	MigrationArgs       []string          `toml:"migration_args"`
 	HealthProfile       string            `toml:"health_profile"`
 	HealthURLs          []string          `toml:"health_urls"`
@@ -457,6 +458,9 @@ func validateReleaseConfig(release ReleaseConfig) error {
 		}
 		if _, err := target.HealthReadinessPolicy(); err != nil {
 			return fmt.Errorf("release.targets.%s.%w", id, err)
+		}
+		if target.MigrationEntrypoint != "" && (target.MigrationService == "" || !ValidMigrationEntrypoint(target.MigrationEntrypoint)) {
+			return fmt.Errorf("release.targets.%s.migration_entrypoint requires an absolute container binary and a migration service", id)
 		}
 		if (target.MigrationService == "") != (len(target.MigrationArgs) == 0) {
 			return fmt.Errorf("release.targets.%s migration service and args must be configured together", id)

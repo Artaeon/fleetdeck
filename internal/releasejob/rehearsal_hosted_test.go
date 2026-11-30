@@ -41,7 +41,8 @@ func TestHostedCalendarRehearsal(t *testing.T) {
 	target.Project = "calendar-pilot"
 	target.Environment = "production"
 	target.MigrationService = "app"
-	target.MigrationArgs = []string{"php", "-r", strings.TrimSpace(string(migration))}
+	target.MigrationEntrypoint = "/usr/local/bin/php"
+	target.MigrationArgs = []string{"-r", strings.TrimSpace(string(migration))}
 	target.Rehearsal = &config.RehearsalPolicy{Command: "/etc/fleetdeck-drill/fleetdeck-drill-transport", WorkerKey: read("exchange/worker.pub")}
 	cfgRun.config.Release.Targets[job.Target.ID] = target
 	cfgRun.config.Release.AllowProduction = true

@@ -140,12 +140,13 @@ func CreateBackup(cfg *config.Config, database *db.DB, project *db.Project, back
 
 	// Record in database
 	record := &db.BackupRecord{
-		ID:        backupID,
-		ProjectID: project.ID,
-		Type:      backupType,
-		Trigger:   trigger,
-		Path:      backupDir,
-		SizeBytes: totalSize,
+		ID:             backupID,
+		ProjectID:      project.ID,
+		Type:           backupType,
+		Trigger:        trigger,
+		Path:           backupDir,
+		SizeBytes:      totalSize,
+		ManifestSHA256: fmt.Sprintf("%x", sha256.Sum256(manifestData)),
 	}
 	if err := database.CreateBackupRecord(record); err != nil {
 		// Database record failed — clean up orphaned backup directory

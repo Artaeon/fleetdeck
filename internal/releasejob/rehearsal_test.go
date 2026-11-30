@@ -44,7 +44,7 @@ func TestWorkerReceiptAndFailureBoundaries(t *testing.T) {
 		}
 		var receipt bytes.Buffer
 		var calls []string
-		err = runRehearsal(context.Background(), bytes.NewReader(data), &receipt, work.Job.Target.ID, work.Project, boot, private, func(_ context.Context, phase string, _ []byte) error {
+		err = runRehearsal(context.Background(), data, &receipt, work.Job.Target.ID, work.Project, boot, private, func(_ context.Context, phase string, _ []byte) error {
 			calls = append(calls, phase)
 			if phase == fail {
 				return errors.New("failed")

@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/fleetdeck/fleetdeck/internal/config"
 	"github.com/google/uuid"
 	"golang.org/x/crypto/ssh"
 )
@@ -22,20 +23,23 @@ import (
 // The complete request, including the policy-owned migration command, is bound
 // to a fresh challenge. A signed receipt is valid for this work item only.
 type rehearsalWork struct {
-	Version          int      `json:"version"`
-	Challenge        string   `json:"challenge"`
-	SourceBoot       string   `json:"source_boot_sha256"`
-	Project          string   `json:"project"`
-	Job              Request  `json:"job"`
-	BackupID         string   `json:"backup_id"`
-	Manifest         string   `json:"backup_manifest_sha256"`
-	MigrationService string   `json:"migration_service,omitempty"`
-	MigrationArgs    []string `json:"migration_args,omitempty"`
+	Version             int      `json:"version"`
+	Challenge           string   `json:"challenge"`
+	SourceBoot          string   `json:"source_boot_sha256"`
+	Project             string   `json:"project"`
+	Job                 Request  `json:"job"`
+	BackupID            string   `json:"backup_id"`
+	Manifest            string   `json:"backup_manifest_sha256"`
+	MigrationService    string   `json:"migration_service,omitempty"`
+	MigrationEntrypoint string   `json:"migration_entrypoint,omitempty"`
+	MigrationArgs       []string `json:"migration_args,omitempty"`
 }
 
 // The persisted proof retains the worker signature and its enrolled fingerprint.
 type VerifiedRehearsal struct {
 	RehearsalEvidence
+	PreviousReleaseID string `json:"previous_release_id"`
+	SourceBoot        string `json:"source_boot_sha256"`
 	WorkerFingerprint string `json:"worker_fingerprint"`
 	Signature         []byte `json:"signature"`
 }
@@ -92,6 +96,7 @@ func (r *ComposeRuntime) Rehearse(ctx context.Context, job Request, backup Backu
 	work := rehearsalWork{Version: 1, Challenge: uuid.NewString(), SourceBoot: boot, Project: target.project.Name, Job: job, BackupID: backup.BackupID, Manifest: backup.ManifestSHA256}
 	if job.Migration.Mode == "preflight-and-apply" {
 		work.MigrationService = target.policy.MigrationService
+		work.MigrationEntrypoint = target.policy.MigrationEntrypoint
 		work.MigrationArgs = target.policy.MigrationArgs
 	}
 	command, err := validateExternalBackupCommand(policy.Command)
@@ -117,7 +122,7 @@ func verifyReceipt(raw []byte, work rehearsalWork, keyText string) (VerifiedRehe
 	}
 	e := receipt.Evidence
 	digest, err := rehearsalDigest(work)
-	if err != nil || e.WorkDigest != digest || e.Challenge != work.Challenge || !digestPattern.MatchString(e.WorkerBoot) || e.WorkerBoot == work.SourceBoot || e.RestoreMS < 0 || e.TotalMS < e.RestoreMS || e.TotalMS > int64((20*time.Minute)/time.Millisecond) {
+	if err != nil || work.Job.Target.ExpectedCurrentReleaseID == nil || e.WorkDigest != digest || e.Challenge != work.Challenge || !digestPattern.MatchString(e.WorkerBoot) || e.WorkerBoot == work.SourceBoot || e.RestoreMS < 0 || e.TotalMS < e.RestoreMS || e.TotalMS > int64((20*time.Minute)/time.Millisecond) {
 		return VerifiedRehearsal{}, errors.New("rehearsal evidence does not match the release and independent worker")
 	}
 	key, _, _, _, err := ssh.ParseAuthorizedKey([]byte(keyText))
@@ -129,7 +134,7 @@ func verifyReceipt(raw []byte, work rehearsalWork, keyText string) (VerifiedRehe
 	if err != nil || !ed25519.Verify(pub, message, receipt.Signature) {
 		return VerifiedRehearsal{}, errors.New("invalid rehearsal signature")
 	}
-	return VerifiedRehearsal{RehearsalEvidence: e, WorkerFingerprint: ssh.FingerprintSHA256(key), Signature: receipt.Signature}, nil
+	return VerifiedRehearsal{RehearsalEvidence: e, PreviousReleaseID: *work.Job.Target.ExpectedCurrentReleaseID, SourceBoot: work.SourceBoot, WorkerFingerprint: ssh.FingerprintSHA256(key), Signature: receipt.Signature}, nil
 }
 
 type rehearsalStep func(context.Context, string, []byte) error
@@ -162,6 +167,18 @@ func RunRehearsal(ctx context.Context, input io.Reader, out io.Writer, target, p
 	if !ok || (owner.Uid != 0 && int(owner.Uid) != os.Geteuid()) {
 		return errors.New("untrusted worker key owner")
 	}
+	data, err := io.ReadAll(io.LimitReader(input, MaxRequestSize+1))
+	if err != nil {
+		return err
+	}
+	if len(data) > MaxRequestSize {
+		return errors.New("rehearsal request exceeds size limit")
+	}
+	// One worker credential serves one rehearsal at a time. The kernel
+	// releases the lock if the worker exits during a restore or migration.
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		return errors.New("rehearsal worker is busy")
+	}
 	keyBytes, err := io.ReadAll(io.LimitReader(f, 16385))
 	if err != nil || len(keyBytes) > 16384 {
 		return errors.New("invalid worker signing key")
@@ -180,13 +197,9 @@ func RunRehearsal(ctx context.Context, input io.Reader, out io.Writer, target, p
 		// A nil stream connects the adapter to the null device.
 		return cmd.Run()
 	}
-	return runRehearsal(ctx, input, out, target, project, boot, *ed, run)
+	return runRehearsal(ctx, data, out, target, project, boot, *ed, run)
 }
-func runRehearsal(ctx context.Context, input io.Reader, out io.Writer, target, project, boot string, key ed25519.PrivateKey, step rehearsalStep) error {
-	data, err := io.ReadAll(io.LimitReader(input, MaxRequestSize+1))
-	if err != nil {
-		return err
-	}
+func runRehearsal(ctx context.Context, data []byte, out io.Writer, target, project, boot string, key ed25519.PrivateKey, step rehearsalStep) error {
 	var work rehearsalWork
 	if err := decodeBoundedJSON(data, MaxRequestSize, &work); err != nil {
 		return err
@@ -201,7 +214,10 @@ func runRehearsal(ctx context.Context, input io.Reader, out io.Writer, target, p
 	if work.Job.Migration.Mode == "preflight-and-apply" && (!identifierPattern.MatchString(work.MigrationService) || len(work.MigrationArgs) == 0 || len(work.MigrationArgs) > 128) {
 		return errors.New("missing migration policy")
 	}
-	if work.Job.Migration.Mode == "none" && (work.MigrationService != "" || len(work.MigrationArgs) != 0) {
+	if work.MigrationEntrypoint != "" && !config.ValidMigrationEntrypoint(work.MigrationEntrypoint) {
+		return errors.New("invalid migration entrypoint")
+	}
+	if work.Job.Migration.Mode == "none" && (work.MigrationService != "" || work.MigrationEntrypoint != "" || len(work.MigrationArgs) != 0) {
 		return errors.New("unexpected migration policy")
 	}
 	for _, arg := range work.MigrationArgs {

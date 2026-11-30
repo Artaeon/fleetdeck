@@ -21,9 +21,9 @@ func (db *DB) CreateBackupRecord(b *BackupRecord) error {
 	}
 
 	_, err := db.conn.Exec(
-		`INSERT INTO backups (id, project_id, type, trigger_name, path, size_bytes, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		b.ID, b.ProjectID, b.Type, b.Trigger, b.Path, b.SizeBytes, b.CreatedAt,
+		`INSERT INTO backups (id, project_id, type, trigger_name, path, size_bytes, created_at, manifest_sha256)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		b.ID, b.ProjectID, b.Type, b.Trigger, b.Path, b.SizeBytes, b.CreatedAt, b.ManifestSHA256,
 	)
 	return err
 }

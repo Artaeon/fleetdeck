@@ -3,7 +3,9 @@ package config
 import (
 	"bytes"
 	"fmt"
+	"path"
 	"path/filepath"
+	"regexp"
 
 	"golang.org/x/crypto/ssh"
 )
@@ -27,4 +29,11 @@ func (r ReleaseConfig) CheckSourceDeploy(project string) error {
 		}
 	}
 	return nil
+}
+
+// A Compose entrypoint override selects a single executable inside the image.
+var entrypointPath = regexp.MustCompile(`^/[a-zA-Z0-9_./+:-]+$`)
+
+func ValidMigrationEntrypoint(value string) bool {
+	return len(value) <= 512 && path.Clean(value) == value && entrypointPath.MatchString(value)
 }

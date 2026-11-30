@@ -24,16 +24,16 @@ func TestRestoreApprovalExpiryAndConcurrentClaims(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if d.SignRestoreRequest("expired", "binding", "k1", "alice") == nil || d.ConsumeRestoreRequest("expired", "binding") == nil {
+	if d.SignRestoreRequest("expired", "binding", "k1", "alice", "sig-A") == nil || d.ConsumeRestoreRequest("expired", "binding") == nil {
 		t.Fatal("accepted expired request")
 	}
-	if err := d.SignRestoreRequest("open", "binding", "k1", "alice"); err != nil {
+	if err := d.SignRestoreRequest("open", "binding", "k1", "alice", "sig-A"); err != nil {
 		t.Fatal(err)
 	}
-	if d.SignRestoreRequest("open", "binding", "k2", "alice") == nil {
+	if d.SignRestoreRequest("open", "binding", "k2", "alice", "sig-A") == nil {
 		t.Fatal("accepted one owner twice")
 	}
-	if err := other.SignRestoreRequest("open", "binding", "k2", "bob"); err != nil {
+	if err := other.SignRestoreRequest("open", "binding", "k2", "bob", "sig-B"); err != nil {
 		t.Fatal(err)
 	}
 	if d.ConsumeRestoreRequest("open", "other") == nil {
@@ -51,6 +51,14 @@ func TestRestoreApprovalExpiryAndConcurrentClaims(t *testing.T) {
 		if win {
 			n++
 		}
+	}
+	status, err := other.RestoreApprovalStatus("open")
+	if err != nil || status.State != "consumed" || len(status.Signers) != 2 || status.Signers[1].SignedAt == nil || *status.Signers[1].Signature != "sig-B" {
+		t.Fatalf("status=%+v err=%v", status, err)
+	}
+	expired, err := d.RestoreApprovalStatus("expired")
+	if err != nil || expired.State != "expired" || len(expired.Signers) != 0 {
+		t.Fatalf("expired status=%+v err=%v", expired, err)
 	}
 	if n != 1 {
 		t.Fatalf("successful claims = %d", n)

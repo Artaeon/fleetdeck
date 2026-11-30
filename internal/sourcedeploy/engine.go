@@ -358,7 +358,7 @@ func (e *Engine) Apply(ctx context.Context, o Options, input io.Reader, progress
 		if err = backup.AddSourceFiles(path, record.Path, append(updates, private...)); err != nil {
 			return result, fmt.Errorf("source snapshot failed: %w", err)
 		}
-		checks, err := backup.VerifyBackup(record.Path)
+		checks, err := backup.VerifyExpectedBackup(record.Path, record.ManifestSHA256)
 		if err != nil || len(checks) == 0 || backup.HasFailures(checks) {
 			return result, fmt.Errorf("backup verification failed; no source files replaced")
 		}

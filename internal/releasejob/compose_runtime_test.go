@@ -620,3 +620,17 @@ func TestComposeRuntimeUsesConfiguredProviderForProductionOnly(t *testing.T) {
 		t.Fatalf("provider called for staging: %d", provider.calls)
 	}
 }
+
+func TestComposeRuntimeRunsTheOperatorMigrationEntrypoint(t *testing.T) {
+	runtime, job, runner, _ := composeRuntimeHarness(t)
+	p := runtime.config.Release.Targets[job.Target.ID]
+	p.MigrationEntrypoint = "/usr/local/bin/php"
+	p.MigrationArgs = []string{"-r", "example();"}
+	runtime.config.Release.Targets[job.Target.ID] = p
+	if _, err := runtime.Apply(context.Background(), job); err != nil {
+		t.Fatal(err)
+	}
+	if len(runner.calls) != 2 || !strings.HasSuffix(strings.Join(runner.calls[0].args, " "), "run --rm --no-deps --entrypoint /usr/local/bin/php api -r example();") {
+		t.Fatalf("unexpected migration calls: %v", runner.calls)
+	}
+}

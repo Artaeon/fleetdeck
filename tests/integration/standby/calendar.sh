@@ -152,7 +152,7 @@ restore-offsite|apply-candidate|check-candidate|start-previous|check-previous|cl
         .backup_id==$id and .backup_manifest_sha256==$manifest and
         .job.target.expected_current_release_id=="calendar-1.6.0" and .job.release_id=="calendar-1.6.1" and
         .job.images==[{component:"app",reference:$image}] and .migration_service=="app" and
-        .migration_args==["php","-r",$migration]' <<< "$work" >/dev/null
+        .migration_entrypoint=="/usr/local/bin/php" and .migration_args==["-r",$migration]' <<< "$work" >/dev/null
     candidate_compose(){ compose -f "$directory/docker-compose.yml" -f "$base/candidate.yml" "$@"; }
     case "$1" in
         restore-offsite)
@@ -164,10 +164,11 @@ restore-offsite|apply-candidate|check-candidate|start-previous|check-previous|cl
             ;;
         apply-candidate)
             printf 'services:\n  app:\n    image: %s\n' "$candidate" > "$base/candidate.yml"
-            candidate_compose run --rm --no-deps app php -r "$migration"
+            candidate_compose run --rm --no-deps --entrypoint /usr/local/bin/php app -r "$migration"
             candidate_compose up -d --no-deps --wait --wait-timeout 180 app
             ;;
         check-candidate)
+            [[ $(docker inspect -f '{{.Image}}' "$(compose ps -q app)") == "$(docker image inspect -f '{{.Id}}' "$candidate")" ]]
             [[ $(read_booking "$(jq -r .id "$base/expected.json")") == "$(cat "$base/expected.json")" ]]
             entry=$(book 2031-02-13 'Candidate writes after migration')
             read_booking "$entry" > "$base/candidate-booking.json"
@@ -176,6 +177,8 @@ restore-offsite|apply-candidate|check-candidate|start-previous|check-previous|cl
             compose up -d --no-deps --wait --wait-timeout 180 app
             ;;
         check-previous)
+            previous='alextselegidis/easyappointments:1.6.0@sha256:ab35b8872d5d3328fa3afb641a89a75f3c6f96f3fb98d6d6d3447fff9d357fa1'
+            [[ $(docker inspect -f '{{.Image}}' "$(compose ps -q app)") == "$(docker image inspect -f '{{.Id}}' "$previous")" ]]
             [[ $(read_booking "$(jq -r .id "$base/candidate-booking.json")") == "$(cat "$base/candidate-booking.json")" ]]
             entry=$(book 2031-02-14 'Previous release still writes')
             read_booking "$entry" | jq -e '.notes=="Previous release still writes"' >/dev/null

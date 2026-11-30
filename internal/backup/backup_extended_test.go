@@ -131,6 +131,10 @@ func TestCreateBackupFullFlow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get backup record: %v", err)
 	}
+	digest := sha256.Sum256(data)
+	if dbRecord.ManifestSHA256 != hex.EncodeToString(digest[:]) || record.ManifestSHA256 != dbRecord.ManifestSHA256 {
+		t.Fatal("created manifest digest was not retained")
+	}
 	if dbRecord.ID != record.ID {
 		t.Errorf("DB record ID mismatch")
 	}

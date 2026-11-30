@@ -47,5 +47,22 @@ try {
   await page.getByRole('heading',{name:'Open at snapshot'}).waitFor();
   await page.getByRole('button',{name:'FD-112233aabbcc'}).first().click();
   await panel.getByText(/Rollback performed.*admin-token/).waitFor();
+  await page.goto(origin + '/#/project/gate-test');
+  await page.getByRole('button',{name:'Backups',exact:true}).click();
+  const backups = page.locator('#backup-list');
+  await backups.getByText('42 B',{exact:true}).waitFor();
+  await backups.getByRole('button',{name:'Restore'}).click();
+  const modal = page.locator('#modal-backdrop');
+  const approval = modal.getByLabel('Approved restore request ID');
+  await modal.getByRole('button',{name:'Restore',exact:true}).click();
+  assert.equal(await approval.evaluate(input => input.validity.valueMissing),true);
+  const unusedID = '123e4567-e89b-42d3-a456-426614174999';
+  await approval.fill(unusedID);
+  const denied = page.waitForResponse(r => r.url().endsWith('/restore') && r.request().method()==='POST');
+  await modal.getByRole('button',{name:'Restore',exact:true}).click();
+  const response = await denied;
+  assert.equal(await response.request().headerValue('x-fleetdeck-restore-approval'),unusedID);
+  assert.equal(response.status(),403);
+  await page.getByText(/matching unexpired two-person restore approval/).waitFor();
   assert.deepEqual(errors,[]);
 } finally {await browser.close();}
