@@ -43,6 +43,10 @@ base_path="$base/backups"
 auto_snapshot=false
 CONF
     cli create "$name" --domain calendar.example.test --template easyappointments --skip-github
+    # Start the isolated upgrade drill at the preceding release. The catalog CI
+    # exercises the current template separately.
+    sed -i 's|alextselegidis/easyappointments:1.6.1@sha256:6d3a927dc16db11827018bcbc708e6ee7d4be7f577e5d0967e90a1b08b71e2e0|alextselegidis/easyappointments:1.6.0@sha256:ab35b8872d5d3328fa3afb641a89a75f3c6f96f3fb98d6d6d3447fff9d357fa1|' "$directory/docker-compose.yml"
+    compose config --images | grep -Fq 'alextselegidis/easyappointments:1.6.0@sha256:ab35b8872d5d3328fa3afb641a89a75f3c6f96f3fb98d6d6d3447fff9d357fa1'
     compose pull --quiet
     docker network create --label io.fleetdeck.edge=true "fleetdeck-$name-edge" >/dev/null
     docker run -d --name drill-proxy --read-only --cap-drop ALL --security-opt no-new-privileges \
@@ -75,7 +79,9 @@ SQL
     compose up -d --wait --wait-timeout 200
     tar -C "$base" -cf - "backups/$name/$id" token expected.json participants.json id digest checkpoint | \
         age --encrypt --recipients-file "$mail/recipient.txt" > "$RUNNER_TEMP/snapshot.age"
-    chmod 644 "$RUNNER_TEMP/snapshot.age"
+    cp "$base/id" "$RUNNER_TEMP/backup-id"
+    cp "$base/digest" "$RUNNER_TEMP/manifest-digest"
+    chmod 644 "$RUNNER_TEMP"/{backup-id,manifest-digest,snapshot.age}
     ;;
 fence)
     [[ $(jq -er .manifest "$mail/ready.json") == "$(cat "$base/digest")" ]]
@@ -134,6 +140,51 @@ recover)
         '{readable_after_outage_ms:$readable,write_verified_after_outage_ms:$writable,restore_to_read_ms:$restore,
           handoff_ms:$handoff,recovery_point_age_ms:$age,confirmed_before_snapshot_recovered:1,confirmed_after_snapshot_missing:1}' | tee "$RUNNER_TEMP/drill-result.json"
     chmod 644 "$RUNNER_TEMP/drill-result.json"
+    ;;
+restore-offsite|apply-candidate|check-candidate|start-previous|check-previous|cleanup)
+    # This fixed adapter is installed only on the disposable standby. Incoming
+    # data can select only this fixture, snapshot, migration and image pair.
+    work=$(cat)
+    candidate='alextselegidis/easyappointments@sha256:6d3a927dc16db11827018bcbc708e6ee7d4be7f577e5d0967e90a1b08b71e2e0'
+    migration=$(cat /etc/fleetdeck-rehearsal/migration.php)
+    jq -e --arg id "$(cat "$base/id")" --arg manifest "sha256:$(cat "$base/digest")" --arg image "$candidate" --arg migration "$migration" '
+        .project=="calendar-pilot" and .job.target.id=="target-example" and
+        .backup_id==$id and .backup_manifest_sha256==$manifest and
+        .job.target.expected_current_release_id=="calendar-1.6.0" and .job.release_id=="calendar-1.6.1" and
+        .job.images==[{component:"app",reference:$image}] and .migration_service=="app" and
+        .migration_args==["php","-r",$migration]' <<< "$work" >/dev/null
+    candidate_compose(){ compose -f "$directory/docker-compose.yml" -f "$base/candidate.yml" "$@"; }
+    case "$1" in
+        restore-offsite)
+            [[ $(sha256sum "$base/backups/$name/$(cat "$base/id")/manifest.json" | cut -d' ' -f1) == "$(cat "$base/digest")" ]]
+            # Remove the first recovery's entire disposable runtime before restoring again.
+            compose down --volumes
+            cli backup restore "$name" "$(cat "$base/id")" --force
+            [[ $(read_booking "$(jq -r .id "$base/expected.json")") == "$(cat "$base/expected.json")" ]]
+            ;;
+        apply-candidate)
+            printf 'services:\n  app:\n    image: %s\n' "$candidate" > "$base/candidate.yml"
+            candidate_compose run --rm --no-deps app php -r "$migration"
+            candidate_compose up -d --no-deps --wait --wait-timeout 180 app
+            ;;
+        check-candidate)
+            [[ $(read_booking "$(jq -r .id "$base/expected.json")") == "$(cat "$base/expected.json")" ]]
+            entry=$(book 2031-02-13 'Candidate writes after migration')
+            read_booking "$entry" > "$base/candidate-booking.json"
+            ;;
+        start-previous)
+            compose up -d --no-deps --wait --wait-timeout 180 app
+            ;;
+        check-previous)
+            [[ $(read_booking "$(jq -r .id "$base/candidate-booking.json")") == "$(cat "$base/candidate-booking.json")" ]]
+            entry=$(book 2031-02-14 'Previous release still writes')
+            read_booking "$entry" | jq -e '.notes=="Previous release still writes"' >/dev/null
+            ;;
+        cleanup)
+            compose down --volumes
+            rm -f "$base/candidate-booking.json" "$base/candidate.yml"
+            ;;
+    esac
     ;;
 *) exit 2 ;;
 esac

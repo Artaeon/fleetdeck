@@ -90,6 +90,11 @@ func New(cfg *config.Config, database *db.DB) *Runner {
 // populated plus a non-nil error on failure — the operator usually wants
 // to see the output from a failed migration.
 func (r *Runner) Run(ctx context.Context, project *db.Project, opts Options) (*Result, error) {
+	if r.Cfg != nil {
+		if err := r.Cfg.Release.CheckSourceDeploy(project.Name); err != nil {
+			return nil, err
+		}
+	}
 	opts = applyDefaults(opts)
 
 	res := &Result{

@@ -24,7 +24,7 @@ type RestoreOptions struct {
 	NoStart        bool
 }
 
-func RestoreBackup(backupPath, projectPath string, opts RestoreOptions) error {
+func restoreBackup(backupPath, projectPath string, opts RestoreOptions) error {
 	manifest, err := ReadExpectedManifest(backupPath, opts.ManifestSHA256)
 	if err != nil {
 		return fmt.Errorf("reading manifest: %w", err)
@@ -366,30 +366,36 @@ func ReadManifest(backupPath string) (*Manifest, error) {
 }
 
 func ReadExpectedManifest(backupPath, expected string) (*Manifest, error) {
+	manifest, _, err := readManifestDigest(backupPath, expected)
+	return manifest, err
+}
+
+func readManifestDigest(backupPath, expected string) (*Manifest, string, error) {
 	root, err := os.OpenRoot(backupPath)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	defer root.Close()
 	if err := checkPath(root, "manifest.json", false, false); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	data, err := root.ReadFile("manifest.json")
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	if expected != "" && fmt.Sprintf("%x", sha256.Sum256(data)) != expected {
-		return nil, fmt.Errorf("manifest SHA-256 differs from recorded digest")
+	digest := fmt.Sprintf("%x", sha256.Sum256(data))
+	if expected != "" && digest != expected {
+		return nil, "", fmt.Errorf("manifest SHA-256 differs from recorded digest")
 	}
 
 	var m Manifest
 	if err := json.Unmarshal(data, &m); err != nil {
-		return nil, fmt.Errorf("parsing manifest: %w", err)
+		return nil, "", fmt.Errorf("parsing manifest: %w", err)
 	}
 	switch m.Version {
 	case "1", currentManifestVersion:
-		return &m, nil
+		return &m, digest, nil
 	default:
-		return nil, fmt.Errorf("unsupported backup manifest version %q", m.Version)
+		return nil, "", fmt.Errorf("unsupported backup manifest version %q", m.Version)
 	}
 }

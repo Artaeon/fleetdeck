@@ -86,13 +86,14 @@ type DefaultsConfig struct {
 }
 
 type BackupConfig struct {
-	BasePath         string             `toml:"base_path"`
-	MaxManualBackups int                `toml:"max_manual_backups"`
-	MaxSnapshots     int                `toml:"max_snapshots"`
-	MaxAgeDays       int                `toml:"max_age_days"`
-	MaxTotalSizeGB   int                `toml:"max_total_size_gb"`
-	AutoSnapshot     bool               `toml:"auto_snapshot"`
-	Remote           BackupRemoteConfig `toml:"remote"`
+	RestoreApproval  *RestoreApprovalPolicy `toml:"restore_approval"`
+	BasePath         string                 `toml:"base_path"`
+	MaxManualBackups int                    `toml:"max_manual_backups"`
+	MaxSnapshots     int                    `toml:"max_snapshots"`
+	MaxAgeDays       int                    `toml:"max_age_days"`
+	MaxTotalSizeGB   int                    `toml:"max_total_size_gb"`
+	AutoSnapshot     bool                   `toml:"auto_snapshot"`
+	Remote           BackupRemoteConfig     `toml:"remote"`
 }
 
 // BackupRemoteConfig describes an off-server destination where completed
@@ -158,6 +159,7 @@ type ReleaseConfig struct {
 }
 
 type ReleaseTargetConfig struct {
+	Rehearsal *RehearsalPolicy `toml:"rehearsal"`
 	// CI receive requires an exact component-to-registry repository allowlist.
 	ImageRepositories   map[string]string `toml:"image_repositories"`
 	Project             string            `toml:"project"`
@@ -375,6 +377,11 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("backup retention fields must be >= 0")
 	}
 
+	if c.Backup.RestoreApproval != nil {
+		if _, err := c.Backup.RestoreApproval.Enrolled(); err != nil {
+			return err
+		}
+	}
 	if err := validateReleaseConfig(c.Release); err != nil {
 		return err
 	}
@@ -386,6 +393,11 @@ var releaseIdentifierPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,
 
 func validateReleaseConfig(release ReleaseConfig) error {
 	if !release.Enabled {
+		for _, t := range release.Targets {
+			if t.Rehearsal != nil {
+				return fmt.Errorf("rehearsal requires release.enabled")
+			}
+		}
 		return nil
 	}
 	if len(release.Targets) == 0 {
@@ -399,6 +411,19 @@ func validateReleaseConfig(release ReleaseConfig) error {
 		}
 	}
 	for id, target := range release.Targets {
+		if target.Rehearsal != nil {
+			if target.Environment != "production" {
+				return fmt.Errorf("rehearsals must be enrolled on production targets")
+			}
+			if err := target.Rehearsal.Validate(); err != nil {
+				return err
+			}
+			for otherID, other := range release.Targets {
+				if otherID != id && other.Project == target.Project {
+					return fmt.Errorf("rehearsed project must have one release target")
+				}
+			}
+		}
 		if !releaseIdentifierPattern.MatchString(id) {
 			return fmt.Errorf("release target id %q is invalid", id)
 		}
@@ -438,6 +463,9 @@ func validateReleaseConfig(release ReleaseConfig) error {
 		}
 		if target.MigrationService != "" && !releaseIdentifierPattern.MatchString(target.MigrationService) {
 			return fmt.Errorf("release.targets.%s.migration_service is invalid", id)
+		}
+		if target.Rehearsal != nil && len(target.MigrationArgs) > 128 {
+			return fmt.Errorf("rehearsal migration argument limit exceeded")
 		}
 		for _, arg := range target.MigrationArgs {
 			if arg == "" || strings.ContainsRune(arg, '\x00') || len(arg) > 512 {

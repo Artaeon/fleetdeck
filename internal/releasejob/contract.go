@@ -82,6 +82,9 @@ func Decode(reader io.Reader) (Request, error) {
 		}
 		return Request{}, fmt.Errorf("decode trailing release job data: %w", err)
 	}
+	if limited.N <= 0 {
+		return Request{}, fmt.Errorf("release job exceeds %d bytes", MaxRequestSize)
+	}
 	if err := request.Validate(); err != nil {
 		return Request{}, err
 	}

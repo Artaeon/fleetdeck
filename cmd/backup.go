@@ -180,29 +180,12 @@ so you can always go back.`,
 			}
 		}
 
-		// Auto-snapshot current state before restoring
+		snapshotTrigger := ""
 		if cfg.Backup.AutoSnapshot {
-			ui.Info("Creating snapshot of current state...")
-			_, err := backup.CreateBackup(cfg, d, p, "snapshot", "pre-restore", backup.Options{})
-			if err != nil {
-				return fmt.Errorf("creating pre-restore snapshot: %w; restore aborted", err)
-			} else {
-				ui.Success("Pre-restore snapshot created")
-			}
-			fmt.Println()
+			snapshotTrigger = "pre-restore"
 		}
-
-		noStart, _ := cmd.Flags().GetBool("no-start")
-		filesOnly, _ := cmd.Flags().GetBool("files-only")
-		volumesOnly, _ := cmd.Flags().GetBool("volumes-only")
-		dbOnly, _ := cmd.Flags().GetBool("db-only")
-
-		if err := backup.RestoreBackup(record.Path, p.ProjectPath, backup.RestoreOptions{ManifestSHA256: record.ManifestSHA256,
-			FilesOnly:   filesOnly,
-			VolumesOnly: volumesOnly,
-			DBOnly:      dbOnly,
-			NoStart:     noStart,
-		}); err != nil {
+		approval, _ := cmd.Flags().GetString("approval")
+		if err := backup.RestoreRegistered(cfg, d, p, record, restoreOptions(cmd), approval, snapshotTrigger); err != nil {
 			audit.Log("backup.restore", p.Name, err.Error(), false)
 			return fmt.Errorf("restoring backup: %w", err)
 		}
@@ -430,10 +413,8 @@ func init() {
 	backupListCmd.Flags().Bool("all", false, "Show full backup IDs")
 
 	backupRestoreCmd.Flags().BoolP("force", "f", false, "Skip confirmation prompt")
-	backupRestoreCmd.Flags().Bool("no-start", false, "Don't start project after restore")
-	backupRestoreCmd.Flags().Bool("files-only", false, "Restore only config files")
-	backupRestoreCmd.Flags().Bool("volumes-only", false, "Restore only volumes")
-	backupRestoreCmd.Flags().Bool("db-only", false, "Restore only databases")
+	addRestoreOptions(backupRestoreCmd)
+	backupRestoreCmd.Flags().String("approval", "", "One-time signed restore request ID")
 
 	backupDeleteCmd.Flags().BoolP("force", "f", false, "Skip confirmation prompt")
 

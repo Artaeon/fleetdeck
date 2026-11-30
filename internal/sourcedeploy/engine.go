@@ -106,6 +106,9 @@ func (e *Engine) Apply(ctx context.Context, o Options, input io.Reader, progress
 	if err := project.ValidateName(o.Name); err != nil {
 		return result, err
 	}
+	if err := e.Config.Release.CheckSourceDeploy(o.Name); err != nil {
+		return result, err
+	}
 	if o.Timeout <= 0 || o.Timeout > time.Hour {
 		return result, fmt.Errorf("timeout must be between zero and one hour")
 	}

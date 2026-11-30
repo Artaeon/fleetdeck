@@ -125,6 +125,9 @@ func (r *ComposeRuntime) resolve(request Request) (resolvedTarget, error) {
 		policy.HealthProfile != request.HealthProfile {
 		return resolvedTarget{}, errors.New("release target policy does not match the request")
 	}
+	if policy.Rehearsal != nil && request.Target.ExpectedCurrentReleaseID == nil {
+		return resolvedTarget{}, errors.New("enrolled rehearsal requires an identified previous release")
+	}
 	if request.Target.Environment == "production" {
 		if !r.config.Release.AllowProduction {
 			return resolvedTarget{}, errors.New("production release execution is disabled")
@@ -229,7 +232,7 @@ func (r *ComposeRuntime) Preflight(
 	if _, err := r.commands.Run(ctx, target.project.Path, "docker", pullArgs...); err != nil {
 		return PreflightEvidence{}, err
 	}
-	return PreflightEvidence{ComposeValid: true, ImagesResolved: true, MigrationReady: true}, nil
+	return PreflightEvidence{RehearsalRequired: target.policy.Rehearsal != nil, ComposeValid: true, ImagesResolved: true, MigrationReady: true}, nil
 }
 
 func (r *ComposeRuntime) CreateAndVerifyBackup(

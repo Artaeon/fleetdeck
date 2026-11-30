@@ -35,6 +35,7 @@ type Result struct {
 	StartedAt      time.Time          `json:"started_at"`
 	FinishedAt     *time.Time         `json:"finished_at,omitempty"`
 	Preflight      *PreflightEvidence `json:"preflight,omitempty"`
+	Rehearsal      *VerifiedRehearsal `json:"rehearsal,omitempty"`
 	Backup         *BackupEvidence    `json:"backup,omitempty"`
 	Rollback       *RollbackEvidence  `json:"rollback,omitempty"`
 	Apply          *ApplyEvidence     `json:"apply,omitempty"`
@@ -44,9 +45,10 @@ type Result struct {
 }
 
 type PreflightEvidence struct {
-	ComposeValid   bool `json:"compose_valid"`
-	ImagesResolved bool `json:"images_resolved"`
-	MigrationReady bool `json:"migration_ready"`
+	RehearsalRequired bool `json:"rehearsal_required,omitempty"`
+	ComposeValid      bool `json:"compose_valid"`
+	ImagesResolved    bool `json:"images_resolved"`
+	MigrationReady    bool `json:"migration_ready"`
 }
 
 type BackupEvidence struct {
@@ -169,6 +171,19 @@ func (e *Executor) Execute(ctx context.Context, request Request) (Result, error)
 		}
 	}
 
+	if preflight.RehearsalRequired {
+		rehearsals, ok := e.runtime.(interface {
+			Rehearse(context.Context, Request, BackupEvidence) (VerifiedRehearsal, error)
+		})
+		if !ok || result.Backup == nil || request.Target.ExpectedCurrentReleaseID == nil {
+			return e.fail(ctx, result, "rehearsal", "REHEARSAL_UNAVAILABLE")
+		}
+		evidence, err := rehearsals.Rehearse(ctx, request, *result.Backup)
+		if err != nil {
+			return e.fail(ctx, result, "rehearsal", "REHEARSAL_FAILED")
+		}
+		result.Rehearsal = &evidence
+	}
 	apply, err := e.runtime.Apply(ctx, request)
 	result.Apply = &apply
 	if err != nil || apply.AppliedComponents != len(request.Images) {
@@ -224,7 +239,10 @@ func (e *Executor) fail(ctx context.Context, result Result, step, code string) (
 	result.FinishedAt = &finishedAt
 	result.FailedStep = step
 	result.ErrorCode = code
-	if err := e.store.CompleteFailure(ctx, result); err != nil {
+	// A canceled runner must still release the durable job reservation.
+	persist, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err := e.store.CompleteFailure(persist, result); err != nil {
 		return Result{}, fmt.Errorf("persist failed release job: %w", err)
 	}
 	return result, fmt.Errorf("release job failed at %s (%s)", step, code)

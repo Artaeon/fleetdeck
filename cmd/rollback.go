@@ -26,6 +26,7 @@ A pre-rollback snapshot is created automatically before restoring, unless
 }
 
 func init() {
+	rollbackCmd.Flags().String("approval", "", "One-time signed restore request ID")
 	rollbackCmd.Flags().Bool("latest", false, "Automatically use the most recent backup")
 	rollbackCmd.Flags().String("backup-id", "", "Use a specific backup ID")
 	rollbackCmd.Flags().Bool("no-snapshot", false, "Skip creating a pre-rollback snapshot")
@@ -71,18 +72,12 @@ func runRollback(cmd *cobra.Command, args []string) error {
 
 	// Create pre-rollback snapshot unless --no-snapshot
 	noSnapshot, _ := cmd.Flags().GetBool("no-snapshot")
+	trigger := ""
 	if !noSnapshot {
-		ui.Info("Creating pre-rollback snapshot of %s...", ui.Bold(p.Name))
-		snapRecord, err := backup.CreateBackup(cfg, d, p, "snapshot", "pre-rollback", backup.Options{})
-		if err != nil {
-			return fmt.Errorf("creating pre-rollback snapshot: %w; restore aborted", err)
-		} else {
-			ui.Success("Pre-rollback snapshot created: %s", snapRecord.ID[:minInt(12, len(snapRecord.ID))])
-			fmt.Println()
-		}
+		trigger = "pre-rollback"
 	}
-
-	return restoreBackupRecord(p, selected)
+	approval, _ := cmd.Flags().GetString("approval")
+	return restoreBackupRecord(p, selected, approval, trigger)
 }
 
 // restoreBackupRecord runs the full restore pipeline for an existing
@@ -90,16 +85,16 @@ func runRollback(cmd *cobra.Command, args []string) error {
 // between 'fleetdeck rollback' and 'fleetdeck migrate rollback' so both
 // commands converge on identical restore semantics — one bug surface
 // rather than two.
-func restoreBackupRecord(p *db.Project, record *db.BackupRecord) error {
+func restoreBackupRecord(p *db.Project, record *db.BackupRecord, approval, trigger string) error {
 	shortID := record.ID[:minInt(12, len(record.ID))]
 	ui.Info("Restoring %s from backup %s...", ui.Bold(p.Name), shortID)
 	fmt.Println()
 
-	if err := backup.RestoreBackup(record.Path, p.ProjectPath, backup.RestoreOptions{ManifestSHA256: record.ManifestSHA256}); err != nil {
+	d := openDB()
+	if err := backup.RestoreRegistered(cfg, d, p, record, backup.RestoreOptions{}, approval, trigger); err != nil {
 		return fmt.Errorf("restoring backup: %w", err)
 	}
 
-	d := openDB()
 	if err := d.UpdateProjectStatus(p.Name, "running"); err != nil {
 		ui.Warn("Could not update project status: %v", err)
 	}

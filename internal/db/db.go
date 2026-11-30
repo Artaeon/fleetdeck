@@ -341,6 +341,14 @@ func (db *DB) migrate() error {
 			started_at DATETIME DEFAULT CURRENT_TIMESTAMP,
 			finished_at DATETIME
 		)`,
+		`CREATE TABLE IF NOT EXISTS restore_requests (
+  id TEXT PRIMARY KEY, document BLOB NOT NULL, binding TEXT NOT NULL, expires INTEGER NOT NULL, consumed INTEGER
+ )`,
+		`CREATE TABLE IF NOT EXISTS restore_signers (
+  request_id TEXT NOT NULL REFERENCES restore_requests(id) ON DELETE CASCADE,
+  fingerprint TEXT NOT NULL, principal TEXT NOT NULL,
+  PRIMARY KEY(request_id,fingerprint), UNIQUE(request_id,principal)
+ )`,
 		`CREATE TABLE IF NOT EXISTS incident_actions (
    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
    incident TEXT NOT NULL, kind TEXT NOT NULL, actor TEXT NOT NULL, at DATETIME NOT NULL,

@@ -7,6 +7,7 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"log"
@@ -573,13 +574,14 @@ type apiProject struct {
 }
 
 type apiBackup struct {
-	ID        string    `json:"id"`
-	Type      string    `json:"type"`
-	Trigger   string    `json:"trigger"`
-	Path      string    `json:"path"`
-	SizeBytes int64     `json:"size_bytes"`
-	Size      string    `json:"size_human"`
-	CreatedAt time.Time `json:"created_at"`
+	ApprovalRequired bool      `json:"approval_required,omitempty"`
+	ID               string    `json:"id"`
+	Type             string    `json:"type"`
+	Trigger          string    `json:"trigger"`
+	Path             string    `json:"path"`
+	SizeBytes        int64     `json:"size_bytes"`
+	Size             string    `json:"size_human"`
+	CreatedAt        time.Time `json:"created_at"`
 }
 
 type apiDeployment struct {
@@ -1024,7 +1026,7 @@ func (s *Server) handleListBackups(w http.ResponseWriter, r *http.Request) {
 
 	result := make([]apiBackup, 0, len(records))
 	for _, b := range records {
-		result = append(result, apiBackup{
+		result = append(result, apiBackup{ApprovalRequired: s.cfg.Backup.RestoreApproval != nil,
 			ID:        b.ID,
 			Type:      b.Type,
 			Trigger:   b.Trigger,
@@ -1105,7 +1107,11 @@ func (s *Server) handleRestoreBackup(w http.ResponseWriter, r *http.Request) {
 	mu.Lock()
 	defer mu.Unlock()
 
-	if err := backup.RestoreBackup(record.Path, p.ProjectPath, backup.RestoreOptions{ManifestSHA256: record.ManifestSHA256}); err != nil {
+	if err := backup.RestoreRegistered(s.cfg, s.db, p, record, backup.RestoreOptions{}, r.Header.Get("X-FleetDeck-Restore-Approval"), ""); err != nil {
+		if errors.Is(err, backup.ErrRestoreApproval) {
+			writeError(w, http.StatusForbidden, backup.ErrRestoreApproval.Error())
+			return
+		}
 		writeError(w, http.StatusInternalServerError, fmt.Sprintf("restore failed: %v", err))
 		return
 	}

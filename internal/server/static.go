@@ -899,8 +899,8 @@ const appJS = `
     // -----------------------------------------------------------------------
     // API helper
     // -----------------------------------------------------------------------
-    function api(method, path, body) {
-        var opts = { method: method, credentials: 'same-origin', headers: {} };
+    function api(method, path, body, headers) {
+        var opts = { method: method, credentials: 'same-origin', headers: headers || {} };
         if (body) {
             opts.headers['Content-Type'] = 'application/json';
             opts.body = JSON.stringify(body);
@@ -1100,7 +1100,7 @@ const appJS = `
             case 'loadLogs': window.__loadLogs(el.dataset.name); break;
             case 'openCreateProject': window.__openCreateProject(el.dataset.name); break;
             case 'projectAction': window.__projectAction(el.dataset.name, el.dataset.operation); break;
-            case 'restoreBackup': window.__restoreBackup(el.dataset.name, el.dataset.backup); break;
+            case 'restoreBackup': window.__restoreBackup(el.dataset.name, el.dataset.backup, el.dataset.approval === 'true'); break;
             case 'runDiscovery': window.__runDiscovery(); break;
             case 'switchTab': window.__switchTab(el, el.dataset.tab); break;
         }
@@ -1681,7 +1681,7 @@ const appJS = `
                 html += '<td>' + escapeHTML(b.type) + '</td>';
                 html += '<td>' + escapeHTML(b.size) + '</td>';
                 html += '<td class="text-secondary">' + timeAgo(b.created_at) + '</td>';
-                if (projectPermissions.restore) html += '<td><button class="btn btn-ghost btn-sm" data-action="restoreBackup" data-name="' + escapeHTML(name) + '" data-backup="' + escapeHTML(b.id) + '">Restore</button></td>';
+                if (projectPermissions.restore) html += '<td><button class="btn btn-ghost btn-sm" data-action="restoreBackup" data-approval="' + (b.approval_required === true) + '" data-name="' + escapeHTML(name) + '" data-backup="' + escapeHTML(b.id) + '">Restore</button></td>';
                 html += '</tr>';
             }
             html += '</tbody></table>';
@@ -1700,10 +1700,11 @@ const appJS = `
         });
     };
 
-    window.__restoreBackup = function(name, backupId) {
+    window.__restoreBackup = function(name, backupId, needsApproval) {
         openModal(
             '<h3>Restore Backup</h3>' +
             '<p>Restore backup <code>' + escapeHTML(backupId) + '</code> to <strong>' + escapeHTML(name) + '</strong>? Current project data will be overwritten.</p>' +
+            (needsApproval ? '<label>Approved restore request ID<input id="restore-approval" autocomplete="off" required></label>' : '') +
             '<div class="modal-actions">' +
                 '<button class="btn btn-secondary" data-action="closeModal">Cancel</button>' +
                 '<button class="btn btn-primary" data-action="confirmRestore" data-name="' + escapeHTML(name) + '" data-backup="' + escapeHTML(backupId) + '">Restore</button>' +
@@ -1712,7 +1713,9 @@ const appJS = `
     };
 
     window.__confirmRestore = function(name, backupId) {
-        api('POST', '/api/projects/' + name + '/backup/' + backupId + '/restore').then(function() {
+        var approval = document.getElementById('restore-approval');
+        if (approval && !approval.reportValidity()) return;
+        api('POST', '/api/projects/' + name + '/backup/' + backupId + '/restore', null, approval ? {'X-FleetDeck-Restore-Approval': approval.value.trim()} : {}).then(function() {
             closeModal();
             toast('Backup restored', 'success');
         }).catch(function(err) {

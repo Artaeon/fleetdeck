@@ -111,6 +111,9 @@ func (s *Server) handleGitHubWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 	r.SetPathValue("name", project.Name)
 	s.auditMutation(w, r, "github-webhook", func(w http.ResponseWriter, r *http.Request) {
+		if !s.allowSourceDeployment(w, project.Name) {
+			return
+		}
 		// Dedupe redeliveries by X-GitHub-Delivery. GitHub retries webhooks
 		// when our response times out, which is routine for multi-minute
 		// deploys — without this check we'd start a second parallel deploy
@@ -160,6 +163,9 @@ func (s *Server) handleManualDeploy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !s.allowSourceDeployment(w, p.Name) {
+		return
+	}
 	proj := p
 	s.goAsyncJob(func(ctx context.Context) { s.runDeployment(ctx, proj, "", "manual") })
 

@@ -170,7 +170,8 @@ before it ran.`,
 		if match.ProjectID != p.ID {
 			return fmt.Errorf("migration snapshot belongs to a different project")
 		}
-		return restoreBackupRecord(p, match)
+		approval, _ := cmd.Flags().GetString("approval")
+		return restoreBackupRecord(p, match, approval, "")
 	},
 }
 
@@ -196,6 +197,7 @@ func init() {
 
 	migrateCmd.AddCommand(migrateRunCmd)
 	migrateCmd.AddCommand(migrateHistoryCmd)
+	migrateRollbackCmd.Flags().String("approval", "", "One-time signed restore request ID")
 	migrateCmd.AddCommand(migrateRollbackCmd)
 	rootCmd.AddCommand(migrateCmd)
 }
