@@ -104,6 +104,7 @@ func waitForHealthRetry(ctx context.Context, delay time.Duration) error {
 }
 
 type resolvedTarget struct {
+	maintenance bool
 	project     Project
 	projectPath string
 	policy      config.ReleaseTargetConfig
@@ -123,6 +124,19 @@ func (r *ComposeRuntime) resolve(request Request) (resolvedTarget, error) {
 		policy.Profile != request.Target.Profile ||
 		policy.HealthProfile != request.HealthProfile {
 		return resolvedTarget{}, errors.New("release target policy does not match the request")
+	}
+	if (policy.Maintenance != nil) != (request.Maintenance != nil) {
+		return resolvedTarget{}, errMaintenancePolicy
+	}
+	if request.Maintenance != nil {
+		if err := policy.ValidateMaintenance(); err != nil || len(request.Images) != len(policy.ImageRepositories) {
+			return resolvedTarget{}, errMaintenancePolicy
+		}
+		for _, image := range request.Images {
+			if policy.ImageRepositories[image.Component] != strings.Split(image.Reference, "@")[0] {
+				return resolvedTarget{}, errMaintenancePolicy
+			}
+		}
 	}
 	if request.Target.Environment == "production" {
 		if !r.config.Release.AllowProduction {
@@ -159,6 +173,7 @@ func (r *ComposeRuntime) resolve(request Request) (resolvedTarget, error) {
 
 	overrideDirectory := filepath.Join(projectPath, ".fleetdeck", "release-overrides")
 	return resolvedTarget{
+		maintenance: request.Maintenance != nil,
 		project:     project,
 		projectPath: projectPath,
 		policy:      policy,
@@ -184,7 +199,24 @@ func (r *ComposeRuntime) Preflight(
 	if err != nil {
 		return PreflightEvidence{}, err
 	}
-	preflightOverride, err := writeTemporaryComposeOverride(runtimeDirectory, request.Images)
+	if target.maintenance {
+		base := maintenanceBaseArgs(target)
+		output, err := r.commands.Run(ctx, target.projectPath, "docker", append(base, "config", "--services")...)
+		if err != nil {
+			return PreflightEvidence{}, err
+		}
+		services := linesSet(output)
+		for _, image := range target.overrideImages(request.Images) {
+			if _, ok := services[image.Component]; !ok {
+				return PreflightEvidence{}, errMaintenancePolicy
+			}
+		}
+		active, err := r.commands.Run(ctx, target.projectPath, "docker", append(base, "ps", "--status", "running", "--quiet", target.policy.Maintenance.MigratorService)...)
+		if err != nil || active != "" {
+			return PreflightEvidence{}, errors.New("maintenance migrator must be an inactive dedicated service")
+		}
+	}
+	preflightOverride, err := writeTemporaryComposeOverride(runtimeDirectory, target.overrideImages(request.Images))
 	if err != nil {
 		return PreflightEvidence{}, err
 	}
@@ -206,6 +238,11 @@ func (r *ComposeRuntime) Preflight(
 		return PreflightEvidence{}, err
 	}
 	services := linesSet(servicesOutput)
+	if target.maintenance {
+		if _, ok := services[target.policy.Maintenance.DatabaseService]; !ok {
+			return PreflightEvidence{}, errMaintenancePolicy
+		}
+	}
 	for _, image := range request.Images {
 		if _, ok := services[image.Component]; !ok {
 			return PreflightEvidence{}, fmt.Errorf("component %s is not an allowlisted compose service", image.Component)
@@ -235,6 +272,13 @@ func (r *ComposeRuntime) CreateAndVerifyBackup(
 	if err != nil {
 		return BackupEvidence{}, err
 	}
+	if request.Maintenance != nil {
+		command, err := validatedMaintenanceCommand(target.policy.Maintenance.BackupCommand)
+		if err != nil {
+			return BackupEvidence{}, err
+		}
+		return NewExternalProductionBackupProvider(command).CreateAndVerify(ctx, target.project, request)
+	}
 	if request.Target.Environment != "production" || !request.Backup.Required {
 		return BackupEvidence{}, errors.New("verified backups are only available for required production release jobs")
 	}
@@ -261,13 +305,17 @@ func (r *ComposeRuntime) Apply(ctx context.Context, request Request) (ApplyEvide
 	if err != nil {
 		return ApplyEvidence{}, err
 	}
-	if err := writeComposeOverride(target.override, request.Images); err != nil {
+	if err := writeComposeOverride(target.override, target.overrideImages(request.Images)); err != nil {
 		return ApplyEvidence{}, err
 	}
 	args := composeArgs(target)
 	migrationApplied := false
 	if request.Migration.Mode == "preflight-and-apply" {
-		migrationArgs := append(append(args, "run", "--rm", "--no-deps", target.policy.MigrationService), target.policy.MigrationArgs...)
+		service := target.policy.MigrationService
+		if target.maintenance {
+			service = target.policy.Maintenance.MigratorService
+		}
+		migrationArgs := append(append(args, "run", "--rm", "--no-deps", service), target.policy.MigrationArgs...)
 		if _, err := r.commands.Run(ctx, target.project.Path, "docker", migrationArgs...); err != nil {
 			return ApplyEvidence{}, err
 		}
@@ -340,7 +388,28 @@ func (r *ComposeRuntime) verifyHealthAttempt(ctx context.Context, healthURLs []s
 }
 
 func composeArgs(target resolvedTarget) []string {
+	if target.maintenance {
+		return append(maintenanceBaseArgs(target), "-f", target.override)
+	}
 	return []string{"compose", "-f", target.baseFile, "-f", target.override}
+}
+
+func maintenanceBaseArgs(target resolvedTarget) []string {
+	return []string{"compose", "--project-name", target.project.Name, "--profile", "fleetdeck-maintenance", "-f", target.baseFile}
+}
+
+// The privileged one-shot migrator uses the pinned application image but its
+// own host-owned service definition and credentials. It is never in the up set.
+func (t resolvedTarget) overrideImages(images []Image) []Image {
+	if t.maintenance {
+		for _, image := range images {
+			if image.Component == t.policy.MigrationService {
+				result := append([]Image(nil), images...)
+				return append(result, Image{Component: t.policy.Maintenance.MigratorService, Reference: image.Reference})
+			}
+		}
+	}
+	return images
 }
 
 func linesSet(value string) map[string]struct{} {

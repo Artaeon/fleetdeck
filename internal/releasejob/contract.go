@@ -13,8 +13,9 @@ import (
 )
 
 const (
-	SchemaVersion  = 2
-	MaxRequestSize = 256 * 1024
+	SchemaVersion            = 2
+	MaintenanceSchemaVersion = 3
+	MaxRequestSize           = 256 * 1024
 )
 
 var (
@@ -24,17 +25,27 @@ var (
 )
 
 type Request struct {
-	SchemaVersion  int             `json:"schema_version"`
-	JobID          string          `json:"job_id"`
-	IdempotencyKey string          `json:"idempotency_key"`
-	ReleaseID      string          `json:"release_id"`
-	ManifestDigest string          `json:"manifest_digest"`
-	Target         Target          `json:"target"`
-	Images         []Image         `json:"images"`
-	Backup         BackupPolicy    `json:"backup"`
-	Migration      MigrationPolicy `json:"migration"`
-	Recovery       RecoveryPolicy  `json:"recovery"`
-	HealthProfile  string          `json:"health_profile"`
+	SchemaVersion  int                  `json:"schema_version"`
+	JobID          string               `json:"job_id"`
+	IdempotencyKey string               `json:"idempotency_key"`
+	ReleaseID      string               `json:"release_id"`
+	ManifestDigest string               `json:"manifest_digest"`
+	Target         Target               `json:"target"`
+	Images         []Image              `json:"images"`
+	Backup         BackupPolicy         `json:"backup"`
+	Migration      MigrationPolicy      `json:"migration"`
+	Recovery       RecoveryPolicy       `json:"recovery"`
+	HealthProfile  string               `json:"health_profile"`
+	Maintenance    *MaintenanceApproval `json:"maintenance,omitempty"`
+}
+
+type MaintenanceApproval struct {
+	ApprovalID           string `json:"approval_id"`
+	MigrationSetSHA256   string `json:"migration_set_sha256"`
+	RehearsalSHA256      string `json:"rehearsal_sha256"`
+	BackupID             string `json:"backup_id"`
+	BackupManifestSHA256 string `json:"backup_manifest_sha256"`
+	Announce             *bool  `json:"announce"`
 }
 
 type Target struct {
@@ -89,8 +100,21 @@ func Decode(reader io.Reader) (Request, error) {
 }
 
 func (r Request) Validate() error {
-	if r.SchemaVersion != SchemaVersion {
+	if r.SchemaVersion != SchemaVersion && r.SchemaVersion != MaintenanceSchemaVersion {
 		return fmt.Errorf("unsupported release job schema_version %d", r.SchemaVersion)
+	}
+	if r.SchemaVersion == MaintenanceSchemaVersion {
+		m := r.Maintenance
+		if r.Target.Environment != "staging" || r.Target.ExpectedCurrentReleaseID == nil ||
+			r.Target.ID == "" || !r.Backup.Required || r.Migration.Mode != "preflight-and-apply" ||
+			r.Migration.Compatibility != "maintenance-write-freeze" || r.Recovery.Mode != "operator-recovery-only" ||
+			m == nil || !identifierPattern.MatchString(m.ApprovalID) || !identifierPattern.MatchString(m.BackupID) ||
+			!digestPattern.MatchString(m.MigrationSetSHA256) || !digestPattern.MatchString(m.RehearsalSHA256) ||
+			!digestPattern.MatchString(m.BackupManifestSHA256) || m.Announce == nil || *m.Announce {
+			return errors.New("invalid or incomplete staging maintenance release")
+		}
+	} else if r.Maintenance != nil {
+		return errors.New("maintenance approval requires the maintenance release schema")
 	}
 	for name, value := range map[string]string{
 		"job_id":          r.JobID,
@@ -129,7 +153,7 @@ func (r Request) Validate() error {
 		r.Migration.Compatibility != "maintenance-write-freeze" {
 		return errors.New("migration compatibility is unsupported")
 	}
-	if r.Target.Environment == "staging" && r.Recovery.Mode != "manual" {
+	if r.SchemaVersion == SchemaVersion && r.Target.Environment == "staging" && r.Recovery.Mode != "manual" {
 		return errors.New("staging release jobs require manual recovery")
 	}
 	if r.Target.Environment == "production" {

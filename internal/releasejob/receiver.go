@@ -14,7 +14,7 @@ func ReceiverPolicy(cfg *config.Config, target string) (config.ReleaseTargetConf
 		return config.ReleaseTargetConfig{}, fmt.Errorf("CI release receiver is not configured")
 	}
 	p, ok := cfg.Release.Targets[target]
-	if !ok || p.Environment != "staging" || len(p.ImageRepositories) == 0 || len(p.ImageRepositories) > 32 {
+	if !ok || p.Environment != "staging" || p.Maintenance != nil || len(p.ImageRepositories) == 0 || len(p.ImageRepositories) > 32 {
 		return p, fmt.Errorf("CI receiver requires a staging target with an image repository allowlist")
 	}
 	for component, repository := range p.ImageRepositories {
@@ -28,6 +28,9 @@ func ReceiverPolicy(cfg *config.Config, target string) (config.ReleaseTargetConf
 func ValidateReceived(request Request, target string, policy config.ReleaseTargetConfig) error {
 	if err := request.Validate(); err != nil {
 		return err
+	}
+	if request.SchemaVersion != SchemaVersion {
+		return fmt.Errorf("the CI receiver cannot submit operator maintenance jobs")
 	}
 	if request.Target.ID != target || request.Target.Environment != "staging" ||
 		request.Target.Profile != policy.Profile || request.HealthProfile != policy.HealthProfile {

@@ -42,7 +42,7 @@ func (db *DB) Reserve(
 		if status == "running" {
 			return releasejob.Reservation{}, releasejob.ErrJobInProgress
 		}
-		if status != "succeeded" && status != "failed" {
+		if status != "succeeded" && status != "failed" && status != "recovery_required" {
 			return releasejob.Reservation{}, fmt.Errorf("stored release job has invalid status %q", status)
 		}
 		if !resultJSON.Valid {
@@ -60,7 +60,7 @@ func (db *DB) Reserve(
 
 	var activeJobID string
 	err = tx.QueryRowContext(ctx,
-		`SELECT job_id FROM release_jobs WHERE target_id = ? AND status = 'running' LIMIT 1`,
+		`SELECT job_id FROM release_jobs WHERE target_id = ? AND status IN ('running','recovery_required') LIMIT 1`,
 		request.Target.ID,
 	).Scan(&activeJobID)
 	if err == nil {
@@ -132,8 +132,9 @@ func (db *DB) CompleteSuccess(
 
 	updated, err := tx.ExecContext(ctx,
 		`UPDATE release_jobs SET status = 'succeeded', result_json = ?, finished_at = ?
-		 WHERE idempotency_key = ? AND job_id = ? AND status = 'running'`,
-		string(resultJSON), result.FinishedAt, result.IdempotencyKey, result.JobID,
+		 WHERE idempotency_key = ? AND job_id = ? AND target_id = ? AND release_id = ? AND manifest_digest = ?
+		   AND (? <> 3 OR request_sha256 = ?) AND status = 'running'`,
+		string(resultJSON), result.FinishedAt, result.IdempotencyKey, result.JobID, result.TargetID, result.ReleaseID, manifestDigest, result.SchemaVersion, result.RequestSHA256,
 	)
 	if err != nil {
 		return err
@@ -164,10 +165,15 @@ func (db *DB) CompleteFailure(ctx context.Context, result releasejob.Result) err
 	if err != nil {
 		return err
 	}
+	status := "failed"
+	if result.SchemaVersion == releasejob.MaintenanceSchemaVersion && (result.ErrorCode == releasejob.MaintenanceRecoveryRequired || result.ErrorCode == releasejob.MaintenanceReleaseStateUnknown) {
+		status = "recovery_required"
+	}
 	updated, err := db.conn.ExecContext(ctx,
-		`UPDATE release_jobs SET status = 'failed', result_json = ?, finished_at = ?
-		 WHERE idempotency_key = ? AND job_id = ? AND status = 'running'`,
-		string(resultJSON), result.FinishedAt, result.IdempotencyKey, result.JobID,
+		`UPDATE release_jobs SET status = ?, result_json = ?, finished_at = ?
+		 WHERE idempotency_key = ? AND job_id = ? AND target_id = ? AND release_id = ?
+		   AND (? <> 3 OR request_sha256 = ?) AND status = 'running'`,
+		status, string(resultJSON), result.FinishedAt, result.IdempotencyKey, result.JobID, result.TargetID, result.ReleaseID, result.SchemaVersion, result.RequestSHA256,
 	)
 	if err != nil {
 		return err
@@ -184,4 +190,26 @@ func requireOneUpdated(result sql.Result, operation string) error {
 		return fmt.Errorf("%s lost its compare-and-set race", operation)
 	}
 	return nil
+}
+
+// MaintenanceReceipt reads only the stored terminal result. It never reserves,
+// replays or transitions a job, even when the caller's approval has expired.
+func (db *DB) MaintenanceReceipt(ctx context.Context, q releasejob.StatusQuery) (json.RawMessage, error) {
+	var raw, jobStatus, target, release string
+	err := db.conn.QueryRowContext(ctx, `SELECT result_json,status,target_id,release_id FROM release_jobs
+		WHERE job_id=? AND request_sha256=? AND status IN ('succeeded','failed','recovery_required')`,
+		q.JobID, q.RequestSHA256).Scan(&raw, &jobStatus, &target, &release)
+	if err != nil {
+		return nil, errors.New("no matching terminal maintenance receipt")
+	}
+	var r releasejob.Result
+	if jobStatus == "recovery_required" {
+		jobStatus = "failed"
+	}
+	if json.Unmarshal([]byte(raw), &r) != nil || q.SchemaVersion != releasejob.MaintenanceSchemaVersion ||
+		r.SchemaVersion != q.SchemaVersion || r.JobID != q.JobID || r.RequestSHA256 != q.RequestSHA256 ||
+		r.TargetID != target || r.ReleaseID != release || r.FinishedAt == nil || r.Status != jobStatus {
+		return nil, errors.New("terminal maintenance receipt identity does not match")
+	}
+	return json.RawMessage(raw), nil
 }
