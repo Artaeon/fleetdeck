@@ -135,5 +135,6 @@ func init() {
 	releaseCmd.AddCommand(releaseValidateCmd)
 	releaseCmd.AddCommand(releaseApplyCmd)
 	releaseCmd.AddCommand(releaseStatusCmd)
+	releaseCmd.AddCommand(releaseEnrollExistingCmd)
 	rootCmd.AddCommand(releaseCmd)
 }

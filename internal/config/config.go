@@ -169,8 +169,9 @@ type ReleaseTargetConfig struct {
 
 // Per-target opt-in. The original staging protocol never accepts a qualification.
 type MaintenanceQualification struct {
-	ProductionTargetID string `toml:"production_target_id"`
-	StagingTargetID    string `toml:"staging_target_id"`
+	AllowInventoryEnrollment bool   `toml:"allow_inventory_enrollment"`
+	ProductionTargetID       string `toml:"production_target_id"`
+	StagingTargetID          string `toml:"staging_target_id"`
 }
 
 type ReleaseMaintenanceConfig struct {
@@ -221,6 +222,9 @@ func (t ReleaseTargetConfig) ValidateMaintenance() error {
 
 func (t ReleaseTargetConfig) validateQualification() error {
 	q := t.Maintenance.Qualification
+	if q.AllowInventoryEnrollment && t.Environment != "production" {
+		return fmt.Errorf("existing inventory enrollment requires a production target")
+	}
 	if !releaseIdentifierPattern.MatchString(q.ProductionTargetID) || !releaseIdentifierPattern.MatchString(q.StagingTargetID) ||
 		q.ProductionTargetID == q.StagingTargetID ||
 		!(t.Environment == "production" && t.Project == q.ProductionTargetID || t.Environment == "staging" && t.Project == q.StagingTargetID) {
