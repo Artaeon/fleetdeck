@@ -52,10 +52,29 @@ func (db *DB) Reserve(
 		if err := json.Unmarshal([]byte(resultJSON.String), &result); err != nil {
 			return releasejob.Reservation{}, fmt.Errorf("decode stored release job result: %w", err)
 		}
+		if request.Qualification != nil && result.ApprovalMode() != request.Qualification.ApprovalMode {
+			return releasejob.Reservation{}, errors.New("stored receipt does not match the operator mode")
+		}
 		return releasejob.Reservation{State: releasejob.ReservationReplay, Result: &result}, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return releasejob.Reservation{}, err
+	}
+
+	// The original receipt above stays readable. A different single-operator
+	// job cannot reapply an already successful release, even if an intervening
+	// maintenance action subsequently changed the target's current inventory.
+	if request.Qualification != nil && request.Qualification.ApprovalMode == releasejob.SingleOperatorMode {
+		var deployed bool
+		err = tx.QueryRowContext(ctx, `SELECT EXISTS (
+     SELECT 1 FROM release_jobs WHERE target_id = ? AND release_id = ? AND manifest_digest = ? AND status = 'succeeded'
+   )`, request.Target.ID, request.ReleaseID, request.ManifestDigest).Scan(&deployed)
+		if err != nil {
+			return releasejob.Reservation{}, err
+		}
+		if deployed {
+			return releasejob.Reservation{}, errors.New("single-operator release already completed on this target")
+		}
 	}
 
 	var activeJobID string
@@ -133,8 +152,9 @@ func (db *DB) CompleteSuccess(
 	updated, err := tx.ExecContext(ctx,
 		`UPDATE release_jobs SET status = 'succeeded', result_json = ?, finished_at = ?
 		 WHERE idempotency_key = ? AND job_id = ? AND target_id = ? AND release_id = ? AND manifest_digest = ?
-		   AND (json_extract(request_json, '$.schema_version') NOT IN (3,4) OR (json_extract(request_json, '$.schema_version') = ? AND request_sha256 = ?)) AND status = 'running'`,
-		string(resultJSON), result.FinishedAt, result.IdempotencyKey, result.JobID, result.TargetID, result.ReleaseID, manifestDigest, result.SchemaVersion, result.RequestSHA256,
+		   AND (json_extract(request_json, '$.schema_version') NOT IN (3,4) OR (json_extract(request_json, '$.schema_version') = ? AND request_sha256 = ?))
+       AND COALESCE(json_extract(request_json, '$.qualification.approval_mode'), '') = ? AND status = 'running'`,
+		string(resultJSON), result.FinishedAt, result.IdempotencyKey, result.JobID, result.TargetID, result.ReleaseID, manifestDigest, result.SchemaVersion, result.RequestSHA256, result.ApprovalMode(),
 	)
 	if err != nil {
 		return err
@@ -172,8 +192,9 @@ func (db *DB) CompleteFailure(ctx context.Context, result releasejob.Result) err
 	updated, err := db.conn.ExecContext(ctx,
 		`UPDATE release_jobs SET status = ?, result_json = ?, finished_at = ?
 		 WHERE idempotency_key = ? AND job_id = ? AND target_id = ? AND release_id = ?
-		   AND (json_extract(request_json, '$.schema_version') NOT IN (3,4) OR (json_extract(request_json, '$.schema_version') = ? AND request_sha256 = ?)) AND status = 'running'`,
-		status, string(resultJSON), result.FinishedAt, result.IdempotencyKey, result.JobID, result.TargetID, result.ReleaseID, result.SchemaVersion, result.RequestSHA256,
+		   AND (json_extract(request_json, '$.schema_version') NOT IN (3,4) OR (json_extract(request_json, '$.schema_version') = ? AND request_sha256 = ?))
+       AND COALESCE(json_extract(request_json, '$.qualification.approval_mode'), '') = ? AND status = 'running'`,
+		status, string(resultJSON), result.FinishedAt, result.IdempotencyKey, result.JobID, result.TargetID, result.ReleaseID, result.SchemaVersion, result.RequestSHA256, result.ApprovalMode(),
 	)
 	if err != nil {
 		return err
@@ -195,10 +216,11 @@ func requireOneUpdated(result sql.Result, operation string) error {
 // MaintenanceReceipt reads only the stored terminal result. It never reserves,
 // replays or transitions a job, even when the caller's approval has expired.
 func (db *DB) MaintenanceReceipt(ctx context.Context, q releasejob.StatusQuery) (json.RawMessage, error) {
-	var raw, jobStatus, target, release string
-	err := db.conn.QueryRowContext(ctx, `SELECT result_json,status,target_id,release_id FROM release_jobs
+	var raw, jobStatus, target, release, mode string
+	err := db.conn.QueryRowContext(ctx, `SELECT result_json,status,target_id,release_id,
+   COALESCE(json_extract(request_json, '$.qualification.approval_mode'), '') FROM release_jobs
 		WHERE job_id=? AND request_sha256=? AND json_extract(request_json, '$.schema_version')=? AND status IN ('succeeded','failed','recovery_required')`,
-		q.JobID, q.RequestSHA256, q.SchemaVersion).Scan(&raw, &jobStatus, &target, &release)
+		q.JobID, q.RequestSHA256, q.SchemaVersion).Scan(&raw, &jobStatus, &target, &release, &mode)
 	if err != nil {
 		return nil, errors.New("no matching terminal maintenance receipt")
 	}
@@ -208,7 +230,7 @@ func (db *DB) MaintenanceReceipt(ctx context.Context, q releasejob.StatusQuery) 
 	}
 	if json.Unmarshal([]byte(raw), &r) != nil || !releasejob.IsMaintenanceVersion(q.SchemaVersion) ||
 		r.SchemaVersion != q.SchemaVersion || r.JobID != q.JobID || r.RequestSHA256 != q.RequestSHA256 ||
-		r.TargetID != target || r.ReleaseID != release || r.FinishedAt == nil || r.Status != jobStatus {
+		r.TargetID != target || r.ReleaseID != release || r.ApprovalMode() != mode || r.FinishedAt == nil || r.Status != jobStatus {
 		return nil, errors.New("terminal maintenance receipt identity does not match")
 	}
 	return json.RawMessage(raw), nil

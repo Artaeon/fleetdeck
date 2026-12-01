@@ -47,7 +47,10 @@ type Request struct {
 	Qualification  *Qualification       `json:"qualification,omitempty"`
 }
 
+const SingleOperatorMode = "single-operator"
+
 type Qualification struct {
+	ApprovalMode         string  `json:"approval_mode,omitempty"`
 	ProductionTargetID   string  `json:"production_target_id"`
 	StagingTargetID      string  `json:"staging_target_id"`
 	ApprovedBy           string  `json:"approved_by"`
@@ -219,8 +222,12 @@ func (r Request) Validate() error {
 func (r Request) validateQualification() error {
 	q := r.Qualification
 	if q == nil || !identifierPattern.MatchString(q.ProductionTargetID) || !identifierPattern.MatchString(q.StagingTargetID) ||
-		q.ProductionTargetID == q.StagingTargetID || !actorPattern.MatchString(q.ApprovedBy) || !actorPattern.MatchString(q.ExecutedBy) || q.ApprovedBy == q.ExecutedBy {
-		return errors.New("independent named target pair and operator identities required")
+		q.ProductionTargetID == q.StagingTargetID || !actorPattern.MatchString(q.ApprovedBy) || !actorPattern.MatchString(q.ExecutedBy) {
+		return errors.New("named target pair and authenticated operator identities required")
+	}
+	if (q.ApprovalMode != "" && q.ApprovalMode != SingleOperatorMode) ||
+		(q.ApprovalMode == SingleOperatorMode) != (q.ApprovedBy == q.ExecutedBy) {
+		return errors.New("operator identities do not match the approval mode")
 	}
 	if r.Target.Profile != "standard-core" || r.HealthProfile != r.Target.Profile || len(r.Images) != 3 ||
 		r.Target.ExpectedCurrentReleaseID == nil || *r.Target.ExpectedCurrentReleaseID == r.ReleaseID {

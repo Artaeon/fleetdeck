@@ -14,6 +14,7 @@ import (
 // ExistingObservation is a target-specific, independently authorized read of
 // the predecessor. It never asserts that the candidate has been deployed.
 type ExistingObservation struct {
+	ApprovalMode               string  `json:"approval_mode,omitempty"`
 	ApprovalValidUntil         string  `json:"approval_valid_until"`
 	SchemaVersion              int     `json:"schema_version"`
 	Operation                  string  `json:"operation"`
@@ -52,7 +53,7 @@ func EnrollmentPolicy(cfg *config.Config, req Request) (config.ReleaseTargetConf
 		return p, errMaintenancePolicy
 	}
 	q := p.Maintenance.Qualification
-	if q.ProductionTargetID != req.Qualification.ProductionTargetID || q.StagingTargetID != req.Qualification.StagingTargetID {
+	if !matchesQualification(req, q) {
 		return p, errMaintenancePolicy
 	}
 	for _, i := range req.Images {
@@ -101,6 +102,13 @@ func (r *ComposeRuntime) ObserveExisting(ctx context.Context, req Request) (Exis
 	if !proof.ApprovalValidAt(time.Now().UTC()) {
 		return ExistingObservation{}, errors.New("inventory authorization expired")
 	}
+	if req.Qualification.ApprovalMode == SingleOperatorMode {
+		deadline, err := policy.Maintenance.Qualification.SingleOperatorDeadline()
+		signedUntil, signedErr := time.Parse(time.RFC3339Nano, proof.ApprovalValidUntil)
+		if err != nil || signedErr != nil || signedUntil.After(deadline) {
+			return ExistingObservation{}, errors.New("inventory authorization exceeds the enrolled operator window")
+		}
+	}
 	return proof, nil
 }
 
@@ -109,7 +117,7 @@ func (o ExistingObservation) Validate(req Request, repositories map[string]strin
 		return errMaintenancePolicy
 	}
 	h, err := RequestSHA256(req)
-	if err != nil || o.SchemaVersion != qualifiedProviderSchemaVersion || o.Operation != "observe-current" || !o.Verified || !o.QualificationVerified || !o.AllowInventoryEnrollment || o.Project != req.Target.ID || o.RequestSHA256 != h || o.StagingReceiptSHA256 != *req.Qualification.StagingReceiptSHA256 ||
+	if err != nil || o.ApprovalMode != req.Qualification.ApprovalMode || o.SchemaVersion != qualifiedProviderSchemaVersion || o.Operation != "observe-current" || !o.Verified || !o.QualificationVerified || !o.AllowInventoryEnrollment || o.Project != req.Target.ID || o.RequestSHA256 != h || o.StagingReceiptSHA256 != *req.Qualification.StagingReceiptSHA256 ||
 		o.PreviousReleaseID != *req.Target.ExpectedCurrentReleaseID || !digestPattern.MatchString(o.PreviousManifestDigest) || o.PreviousManifestDigest == req.ManifestDigest || !digestPattern.MatchString(o.PreviousMigrationSetSHA256) || !digestPattern.MatchString(o.DatabaseIdentitySHA256) || len(o.PreviousImages) != 3 || len(repositories) != 3 {
 		return errors.New("unverified qualified predecessor identity")
 	}

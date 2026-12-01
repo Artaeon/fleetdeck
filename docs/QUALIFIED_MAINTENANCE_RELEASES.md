@@ -83,25 +83,55 @@ Use the v3 maintenance, migration and recovery fields including the explicit
 | Field | Verifier requirement |
 | --- | --- |
 | `production_target_id`, `staging_target_id` | Exact enrolled pair of distinct projects. |
-| `approved_by`, `executed_by` | Two distinct identities, each encoded as `operator-` plus 64 lowercase hex characters. |
+| `approved_by`, `executed_by` | Authenticated identities encoded as `operator-` plus 64 lowercase hex characters. Distinct by default. |
+| `approval_mode` | Omit for two operators. The explicitly scoped `single-operator` mode requires identical authenticated identities. |
 | `staging_receipt_sha256` | Required on production. Omit on the originating staging job. |
 
-The control plane authenticates two distinct human sessions. Bind the designated
+By default the control plane authenticates two distinct human sessions. Bind the designated
 executor's immutable identity, manifest, predecessor, rehearsal and pre-approved
 backup into the complete request before the first approval. Dispatch requires a
 fresh authenticated session matching the designated second operator. An unrestricted
 caller choosing two strings cannot authenticate this operation.
 
+For a named one-release exception, configure all three keys under that exact
+target's `maintenance.qualification` table: `single_operator_release_id`,
+`single_operator_manifest_digest`, and `single_operator_valid_until`. Use the
+signed release ID, its full SHA-256 manifest digest and an RFC3339 UTC deadline
+ending in `Z`. The two-hour window immediately preceding that deadline applies
+to each runtime phase. When the same person approves and dispatches, authenticate
+that person for both actions and explicitly bind `approval_mode: "single-operator"`
+in the signed authorization and full request. The approver and executor IDs must
+match exactly. The scoped exception does not authorize another release or target.
+The enrolled predecessor binds the transition to its original state. The ledger
+rejects a second single-operator job for a release already successfully deployed
+on that target. The original job remains replayable for its receipt. Remove the
+exception after this transition.
+
+The host guard echoes `approval_mode: "single-operator"` in every successful
+operation response, including `observe-current`. The inventory authorization
+deadline must also fit within the host's configured deadline. Every terminal
+single-operator result contains `maintenance.approval_mode`. Two-operator
+requests, guard responses and receipts omit these optional fields. Compare the
+mode in the originating staging request with its own terminal receipt when
+verifying production qualification. Each environment uses its own approvals.
+Both modes require independently verifiable staging evidence, a full restore,
+business validation, mail checks and recovery holds.
+
 The host guard independently verifies a bounded, unexpired operator authorization over
-the complete canonical request hash against host-pinned trust. In production it also
-verifies the separate staging authority's signature on the successful qualification
-and checks the original staging job and exact positive terminal receipt. Both the
+the complete canonical request hash against host-pinned trust. In production
+it checks the original staging job and exact positive terminal receipt. The
+two-operator path verifies the separate staging authority's signature. A
+single-operator deployment with co-hosted stages can instead require byte-for-byte
+canonical equality with the terminal receipt obtained directly from the protected
+FleetDeck status interface. That endpoint must read the authoritative staging
+execution journal using the original job ID and request hash. A supplied receipt
+file by itself cannot authorize production. Both the
 control plane and the host require the original receipt's `finished_at` to be within
 the preceding seven days and no later than their current time. Signing the same
 receipt again cannot extend that interval.
 Require the same target pair, predecessor, signed manifest, migration set, three image
-references, profile and completed maintenance checks. Pin the staging authority
-independently of the operator authority. Verify the signed manifests against the
+references, profile and completed maintenance checks. Pin the signed staging
+authority or authoritative host journal independently of the operator authorization. Verify the signed manifests against the
 expected release signer and verify the actual running predecessor before freezing.
 
 The receipt digest uses compact UTF-8 JSON with keys recursively sorted and array

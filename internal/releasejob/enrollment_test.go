@@ -48,6 +48,32 @@ func TestExistingEnrollmentIsSeparateFromApplyingRelease(t *testing.T) {
 	if err := evidence.Validate(r, p.ImageRepositories); err != nil {
 		t.Fatal(err)
 	}
+	// An ordinary observation cannot satisfy an explicitly single-operator
+	// request, even with its request digest and all other evidence populated.
+	one := r
+	single := *r.Qualification
+	single.ApprovalMode = SingleOperatorMode
+	single.ExecutedBy = single.ApprovedBy
+	one.Qualification = &single
+	if _, err := EnrollmentPolicy(cfg, one); err == nil {
+		t.Fatal("missing single-operator enrollment accepted")
+	}
+	enrollment := p.Maintenance.Qualification
+	enrollment.SingleOperatorReleaseID = r.ReleaseID
+	enrollment.SingleOperatorManifestDigest = r.ManifestDigest
+	enrollment.SingleOperatorValidUntil = evidence.ApprovalValidUntil
+	if _, err := EnrollmentPolicy(cfg, one); err != nil {
+		t.Fatal(err)
+	}
+	singleEvidence := evidence
+	singleEvidence.RequestSHA256, _ = RequestSHA256(one)
+	if singleEvidence.Validate(one, p.ImageRepositories) == nil {
+		t.Fatal("legacy guard allowed single-operator inventory")
+	}
+	singleEvidence.ApprovalMode = SingleOperatorMode
+	if err := singleEvidence.Validate(one, p.ImageRepositories); err != nil {
+		t.Fatal(err)
+	}
 	for label, edit := range map[string]func(*ExistingObservation){
 		"wrong phase":           func(o *ExistingObservation) { o.Operation = "authorize" },
 		"wrong ABI":             func(o *ExistingObservation) { o.SchemaVersion = 1 },

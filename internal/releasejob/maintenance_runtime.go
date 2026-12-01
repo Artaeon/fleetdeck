@@ -12,7 +12,35 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"time"
+
+	"github.com/fleetdeck/fleetdeck/internal/config"
 )
+
+func matchesQualification(req Request, policy *config.MaintenanceQualification) bool {
+	q := req.Qualification
+	if q == nil || policy == nil || q.ProductionTargetID != policy.ProductionTargetID || q.StagingTargetID != policy.StagingTargetID {
+		return false
+	}
+	switch q.ApprovalMode {
+	case "":
+		return q.ApprovedBy != q.ExecutedBy
+	case SingleOperatorMode:
+		return q.ApprovedBy == q.ExecutedBy && req.ReleaseID == policy.SingleOperatorReleaseID && req.ManifestDigest == policy.SingleOperatorManifestDigest
+	default:
+		return false
+	}
+}
+
+// Each mutable runtime phase re-resolves its exact target. Historical receipt
+// retrieval does not reopen a window or invoke a provider.
+func withinOperatorWindow(req Request, policy *config.MaintenanceQualification, now time.Time) bool {
+	if req.Qualification.ApprovalMode != SingleOperatorMode {
+		return true
+	}
+	deadline, err := policy.SingleOperatorDeadline()
+	return err == nil && deadline.After(now) && deadline.Sub(now) <= 2*time.Hour
+}
 
 type guardRequest struct {
 	SchemaVersion int             `json:"schema_version"`
@@ -23,15 +51,29 @@ type guardRequest struct {
 	Backup        *BackupEvidence `json:"backup,omitempty"`
 }
 
+// A present mode always names the exception. In particular legacy guards
+// cannot supply a null or empty field that used to be an unknown member.
+type guardApprovalMode string
+
+func (m *guardApprovalMode) UnmarshalJSON(raw []byte) error {
+	var mode string
+	if err := json.Unmarshal(raw, &mode); err != nil || mode != SingleOperatorMode {
+		return errors.New("invalid explicit guard approval mode")
+	}
+	*m = guardApprovalMode(mode)
+	return nil
+}
+
 type guardResult struct {
-	SchemaVersion         int     `json:"schema_version"`
-	Operation             string  `json:"operation"`
-	Project               string  `json:"project"`
-	RequestSHA256         string  `json:"request_sha256"`
-	BackupManifestSHA256  string  `json:"backup_manifest_sha256,omitempty"`
-	Verified              bool    `json:"verified"`
-	QualificationVerified *bool   `json:"qualification_verified,omitempty"`
-	StagingReceiptSHA256  *string `json:"staging_receipt_sha256,omitempty"`
+	ApprovalMode          guardApprovalMode `json:"approval_mode,omitempty"`
+	SchemaVersion         int               `json:"schema_version"`
+	Operation             string            `json:"operation"`
+	Project               string            `json:"project"`
+	RequestSHA256         string            `json:"request_sha256"`
+	BackupManifestSHA256  string            `json:"backup_manifest_sha256,omitempty"`
+	Verified              bool              `json:"verified"`
+	QualificationVerified *bool             `json:"qualification_verified,omitempty"`
+	StagingReceiptSHA256  *string           `json:"staging_receipt_sha256,omitempty"`
 }
 
 // The provider is host policy, never a path or command from the release job.
@@ -104,12 +146,12 @@ func validateGuardResponse(in guardRequest, out []byte) error {
 	}
 	if in.SchemaVersion == qualifiedProviderSchemaVersion {
 		q := in.Request.Qualification
-		if !exactWireJSON(out, evidence) || q == nil || evidence.QualificationVerified == nil || !*evidence.QualificationVerified ||
+		if !exactWireJSON(out, evidence) || q == nil || string(evidence.ApprovalMode) != q.ApprovalMode || evidence.QualificationVerified == nil || !*evidence.QualificationVerified ||
 			(q.StagingReceiptSHA256 == nil) != (evidence.StagingReceiptSHA256 == nil) ||
 			(q.StagingReceiptSHA256 != nil && *q.StagingReceiptSHA256 != *evidence.StagingReceiptSHA256) {
 			return errors.New("unverified maintenance qualification")
 		}
-	} else if evidence.QualificationVerified != nil || evidence.StagingReceiptSHA256 != nil {
+	} else if evidence.ApprovalMode != "" || evidence.QualificationVerified != nil || evidence.StagingReceiptSHA256 != nil {
 		return errors.New("qualification evidence is outside this guard contract")
 	}
 	return nil

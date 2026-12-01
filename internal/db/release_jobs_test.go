@@ -167,3 +167,36 @@ func TestReleaseJobCompletionRejectsContradictoryResults(t *testing.T) {
 		t.Fatal("failed result without error code accepted")
 	}
 }
+
+func TestScopedSingleOperatorReleaseCannotBeAppliedTwice(t *testing.T) {
+	database, request, _, _ := inventoryFixture(t)
+	ctx := context.Background()
+	request.Qualification.ApprovalMode = releasejob.SingleOperatorMode
+	request.Qualification.ExecutedBy = request.Qualification.ApprovedBy
+	hash, err := releasejob.RequestSHA256(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	if _, err := database.Reserve(ctx, request, hash, now); err != nil {
+		t.Fatal(err)
+	}
+	result := releasejob.Result{SchemaVersion: request.SchemaVersion, JobID: request.JobID, IdempotencyKey: request.IdempotencyKey, TargetID: request.Target.ID, ReleaseID: request.ReleaseID, Status: "succeeded", StartedAt: now, FinishedAt: &now, RequestSHA256: hash, Maintenance: &releasejob.MaintenanceEvidence{ApprovalMode: releasejob.SingleOperatorMode}}
+	wrong := result
+	wrong.Maintenance = nil
+	if err := database.CompleteSuccess(ctx, wrong, request.ManifestDigest); err == nil {
+		t.Fatal("missing terminal approval mode accepted")
+	}
+	if err := database.CompleteSuccess(ctx, result, request.ManifestDigest); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := database.Reserve(ctx, request, hash, now); err != nil || res.State != releasejob.ReservationReplay {
+		t.Fatal("original receipt no longer available", err)
+	}
+	request.JobID = "another-job"
+	request.IdempotencyKey = "another-key"
+	other, _ := releasejob.RequestSHA256(request)
+	if _, err := database.Reserve(ctx, request, other, now); err == nil || !strings.Contains(err.Error(), "already completed") {
+		t.Fatal("second job accepted", err)
+	}
+}
