@@ -114,19 +114,24 @@ single-operator result contains `maintenance.approval_mode`. Two-operator
 requests, guard responses and receipts omit these optional fields. Compare the
 mode in the originating staging request with its own terminal receipt when
 verifying production qualification. Each environment uses its own approvals.
-The separate staging authority, full restore, business validation, mail and
-recovery checks apply to both modes.
+Both modes require independently verifiable staging evidence, a full restore,
+business validation, mail checks and recovery holds.
 
 The host guard independently verifies a bounded, unexpired operator authorization over
-the complete canonical request hash against host-pinned trust. In production it also
-verifies the separate staging authority's signature on the successful qualification
-and checks the original staging job and exact positive terminal receipt. Both the
+the complete canonical request hash against host-pinned trust. In production
+it checks the original staging job and exact positive terminal receipt. The
+two-operator path verifies the separate staging authority's signature. A
+single-operator deployment with co-hosted stages can instead require byte-for-byte
+canonical equality with the terminal receipt obtained directly from the protected
+FleetDeck status interface. That endpoint must read the authoritative staging
+execution journal using the original job ID and request hash. A supplied receipt
+file by itself cannot authorize production. Both the
 control plane and the host require the original receipt's `finished_at` to be within
 the preceding seven days and no later than their current time. Signing the same
 receipt again cannot extend that interval.
 Require the same target pair, predecessor, signed manifest, migration set, three image
-references, profile and completed maintenance checks. Pin the staging authority
-independently of the operator authority. Verify the signed manifests against the
+references, profile and completed maintenance checks. Pin the signed staging
+authority or authoritative host journal independently of the operator authorization. Verify the signed manifests against the
 expected release signer and verify the actual running predecessor before freezing.
 
 The receipt digest uses compact UTF-8 JSON with keys recursively sorted and array
