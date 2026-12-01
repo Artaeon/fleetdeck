@@ -31,12 +31,48 @@ endpoints. Root-owned target-specific providers must be deployed before enrollin
 target. The enrolled project exclusively accepts qualified maintenance jobs.
 Receipt recovery uses the schema version, job ID and request hash stored by FleetDeck.
 
-The release ledger must already identify the observed predecessor. Importing the
-Compose project registers its location and does not attest to a release revision.
-A missing current release stops the job before the first host action. For an
-existing installation with an empty ledger, use a separately authenticated and
-audited inventory procedure once available. Keep the compare-and-set expectation
-intact throughout enrollment and execution.
+## Enroll the observed release of an existing installation
+
+A host administrator can adopt the observed predecessor of an existing production
+project through `fleetdeck release enroll-existing -`. Use a v4 request for
+the separately approved upcoming transition. This administrative command uses
+the system host configuration by default and requires root. Keep the command
+outside the Manager and CI sudo/SSH grants.
+
+1. Inspect the running project. Register its actual path using the normal
+   `fleetdeck import` command if needed. Import alone registers only the project.
+2. Enroll the exact production/staging pair and explicitly enable
+   `allow_inventory_enrollment = true` in the **production target's**
+   `maintenance.qualification` table. This initial enrollment is opt-in per target.
+3. Independently approve the complete v4 job and the additional permission
+   `allow_inventory_enrollment: true` in the signed host approval. Use the same
+   independent successful staging qualification required for production apply.
+4. Submit the immutable job on stdin. The executor rehashes it and calls the
+   target's protected guard with `schema_version: 2` and `operation: observe-current`.
+   The input contains the full request, its hash and the fixed project. The
+   host guard observes the signed predecessor, all three running image digests,
+   current migration set and database identity. This operation must perform only
+   reads against workloads. It neither freezes the target nor consumes the
+   subsequent release approval.
+5. The proof includes `verified`, `qualification_verified`,
+   `allow_inventory_enrollment`, `approval_valid_until`, `staging_receipt_sha256`,
+   `previous_release_id`, `previous_manifest_digest`, `previous_migration_set_sha256`,
+   `database_identity_sha256` and `previous_images`. Include the envelope version,
+   operation, project and request hash. Each image uses the usual component and
+   immutable reference fields. The database identity is the SHA-256 of UTF-8
+   `system_identifier/oid`. The UTC validity deadline comes from the signed approval.
+6. FleetDeck rechecks the registered project, validity and empty release inventory
+   under an immediate SQLite transaction. It inserts the predecessor with its
+   own manifest digest together with an append-only receipt and the complete
+   triggering request. Any active job, unresolved/ambiguous history, existing
+   current release, conflicting registration or previously dispatched enrollment
+   request rejects the operation. A replay of this exact enrollment reads its
+   original receipt even after its approval expires and a normal release advances
+   the target. Store the returned receipt as historical inventory evidence.
+7. Apply the authorized release separately through the normal guarded release
+   path. Enrollment creates no deployment job and never selects the candidate as
+   the current release. Disable the target's inventory-enrollment opt-in when
+   the enrollment is complete.
 
 ## Bind the operator sessions and staging evidence
 
