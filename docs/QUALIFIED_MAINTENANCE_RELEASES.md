@@ -59,7 +59,10 @@ caller choosing two strings cannot authenticate this operation.
 The host guard independently verifies a bounded, unexpired operator authorization over
 the complete canonical request hash against host-pinned trust. In production it also
 verifies the separate staging authority's signature on the successful qualification
-and checks its freshness, original staging job and exact positive terminal receipt.
+and checks the original staging job and exact positive terminal receipt. Both the
+control plane and the host require the original receipt's `finished_at` to be within
+the preceding seven days and no later than their current time. Signing the same
+receipt again cannot extend that interval.
 Require the same target pair, predecessor, signed manifest, migration set, three image
 references, profile and completed maintenance checks. Pin the staging authority
 independently of the operator authority. Verify the signed manifests against the
