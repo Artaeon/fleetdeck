@@ -4,6 +4,9 @@ FleetDeck can validate and apply versioned release jobs whose container images
 are fixed by digest. The contract is designed for a trusted control plane that
 already made its rollout decision. It is not a general remote-shell API.
 
+The [qualified maintenance protocol](QUALIFIED_MAINTENANCE_RELEASES.md) covers
+paired staging and production targets requiring a verified write freeze.
+
 ## Safety boundary
 
 - Job schema version `2` rejects unknown fields.

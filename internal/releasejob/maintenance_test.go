@@ -128,7 +128,7 @@ func TestGuardEvidenceIsBoundToExactInvocation(t *testing.T) {
 	j := validMaintenance(t)
 	hash, _ := RequestSHA256(j)
 	in := guardRequest{1, "verify-restored-backup", "sample", hash, j, &BackupEvidence{ManifestSHA256: j.ManifestDigest}}
-	result := guardResult{1, in.Operation, in.Project, hash, j.ManifestDigest, true}
+	result := guardResult{SchemaVersion: 1, Operation: in.Operation, Project: in.Project, RequestSHA256: hash, BackupManifestSHA256: j.ManifestDigest, Verified: true}
 	data, _ := json.Marshal(result)
 	if validateGuardResponse(in, data) != nil {
 		t.Fatal("valid evidence rejected")

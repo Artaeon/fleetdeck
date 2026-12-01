@@ -132,6 +132,13 @@ func (r *ComposeRuntime) resolve(request Request) (resolvedTarget, error) {
 		if err := policy.ValidateMaintenance(); err != nil || len(request.Images) != len(policy.ImageRepositories) {
 			return resolvedTarget{}, errMaintenancePolicy
 		}
+		enrollment := policy.Maintenance.Qualification
+		q := request.Qualification
+		if (request.SchemaVersion == QualifiedMaintenanceSchemaVersion) != (q != nil) || (enrollment == nil) != (q == nil) || (q != nil &&
+			(request.SchemaVersion != QualifiedMaintenanceSchemaVersion || request.Target.ID != policy.Project ||
+				q.ProductionTargetID != enrollment.ProductionTargetID || q.StagingTargetID != enrollment.StagingTargetID)) {
+			return resolvedTarget{}, errMaintenancePolicy
+		}
 		for _, image := range request.Images {
 			if policy.ImageRepositories[image.Component] != strings.Split(image.Reference, "@")[0] {
 				return resolvedTarget{}, errMaintenancePolicy
@@ -294,7 +301,7 @@ func (r *ComposeRuntime) RestoreBackup(
 	if err != nil {
 		return RollbackEvidence{}, err
 	}
-	if request.Target.Environment != "production" {
+	if target.maintenance || request.Target.Environment != "production" {
 		return RollbackEvidence{}, errors.New("automatic restore is only available for production release jobs")
 	}
 	return r.backups.Restore(ctx, target.project, request, backup)

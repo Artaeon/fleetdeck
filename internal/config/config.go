@@ -167,22 +167,35 @@ type ReleaseTargetConfig struct {
 	HealthTimeout       string            `toml:"health_timeout"`
 }
 
-// Explicit opt-in for a synthetic, independently controlled maintenance target.
+// Per-target opt-in. The original staging protocol never accepts a qualification.
+type MaintenanceQualification struct {
+	ProductionTargetID string `toml:"production_target_id"`
+	StagingTargetID    string `toml:"staging_target_id"`
+}
+
 type ReleaseMaintenanceConfig struct {
-	GuardCommand    string   `toml:"guard_command"`
-	BackupCommand   string   `toml:"backup_command"`
-	DatabaseService string   `toml:"database_service"`
-	MigratorService string   `toml:"migrator_service"`
-	WriterServices  []string `toml:"writer_services"`
+	Qualification   *MaintenanceQualification `toml:"qualification"`
+	GuardCommand    string                    `toml:"guard_command"`
+	BackupCommand   string                    `toml:"backup_command"`
+	DatabaseService string                    `toml:"database_service"`
+	MigratorService string                    `toml:"migrator_service"`
+	WriterServices  []string                  `toml:"writer_services"`
 }
 
 func (t ReleaseTargetConfig) ValidateMaintenance() error {
 	m := t.Maintenance
-	if m == nil || t.Environment != "staging" || len(t.ImageRepositories) == 0 ||
+	if m != nil && m.Qualification != nil {
+		if err := t.validateQualification(); err != nil {
+			return err
+		}
+	} else if t.Environment != "staging" {
+		return fmt.Errorf("unqualified maintenance is staging only")
+	}
+	if m == nil || len(t.ImageRepositories) == 0 ||
 		!filepath.IsAbs(m.GuardCommand) || !filepath.IsAbs(m.BackupCommand) ||
 		m.GuardCommand == m.BackupCommand || !releaseIdentifierPattern.MatchString(m.DatabaseService) ||
 		len(m.WriterServices) == 0 || len(m.WriterServices) > 32 || t.MigrationService == "" || len(t.MigrationArgs) == 0 {
-		return fmt.Errorf("maintenance requires an isolated staging target, dedicated providers, database and writers")
+		return fmt.Errorf("maintenance requires an enrolled target, dedicated providers, database and writers")
 	}
 	if _, exists := t.ImageRepositories[m.DatabaseService]; exists {
 		return fmt.Errorf("the maintenance database cannot be a deployment component")
@@ -202,6 +215,41 @@ func (t ReleaseTargetConfig) ValidateMaintenance() error {
 	}
 	if !seen[t.MigrationService] {
 		return fmt.Errorf("migration service must be a pinned maintenance writer")
+	}
+	return nil
+}
+
+func (t ReleaseTargetConfig) validateQualification() error {
+	q := t.Maintenance.Qualification
+	if !releaseIdentifierPattern.MatchString(q.ProductionTargetID) || !releaseIdentifierPattern.MatchString(q.StagingTargetID) ||
+		q.ProductionTargetID == q.StagingTargetID ||
+		!(t.Environment == "production" && t.Project == q.ProductionTargetID || t.Environment == "staging" && t.Project == q.StagingTargetID) {
+		return fmt.Errorf("qualification must bind a distinct named production and staging project")
+	}
+	if t.Profile != "standard-core" || t.HealthProfile != t.Profile || t.MigrationService != "api" ||
+		len(t.ImageRepositories) != 3 || len(t.HealthURLs) != 3 {
+		return fmt.Errorf("qualified target requires the standard-core deployment and health profiles")
+	}
+	seenRepo := map[string]bool{}
+	for _, name := range []string{"api", "web", "core"} {
+		repo := t.ImageRepositories[name]
+		if repo == "" || seenRepo[repo] {
+			return fmt.Errorf("qualified target must pin three distinct component repositories")
+		}
+		seenRepo[repo] = true
+	}
+	seenEndpoint := map[string]bool{}
+	for _, raw := range t.HealthURLs {
+		u, err := url.ParseRequestURI(raw)
+		if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" ||
+			(u.Scheme != "https" && !(t.Environment == "staging" && u.Scheme == "http")) {
+			return fmt.Errorf("qualified target requires three explicit service health endpoints")
+		}
+		endpoint := strings.ToLower(u.Host) + u.EscapedPath()
+		if seenEndpoint[endpoint] {
+			return fmt.Errorf("qualified target health endpoints must be distinct")
+		}
+		seenEndpoint[endpoint] = true
 	}
 	return nil
 }
@@ -430,6 +478,9 @@ func validateReleaseConfig(release ReleaseConfig) error {
 	}
 	for id, target := range release.Targets {
 		if target.Maintenance != nil {
+			if target.Maintenance.Qualification != nil && id != target.Project {
+				return fmt.Errorf("qualified target must equal its bound project")
+			}
 			if err := target.ValidateMaintenance(); err != nil {
 				return fmt.Errorf("release target %s: %w", id, err)
 			}

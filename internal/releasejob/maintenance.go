@@ -54,7 +54,8 @@ func (e *Executor) executeMaintenance(ctx context.Context, req Request, result R
 	result.Backup = &backup
 	if err != nil || !backup.Verified || !backup.Encrypted || !backup.OffsiteVerified ||
 		!identifierPattern.MatchString(backup.BackupID) || !digestPattern.MatchString(backup.ManifestSHA256) ||
-		backup.BackupID == req.Maintenance.BackupID {
+		backup.BackupID == req.Maintenance.BackupID ||
+		(req.SchemaVersion == QualifiedMaintenanceSchemaVersion && backup.ManifestSHA256 == req.Maintenance.BackupManifestSHA256) {
 		return held("backup")
 	}
 	if err := guard.MaintenanceGuard(ctx, req, "verify-restored-backup", &backup); err != nil {
@@ -68,7 +69,8 @@ func (e *Executor) executeMaintenance(ctx context.Context, req Request, result R
 	}
 	health, err := e.runtime.VerifyHealth(ctx, req)
 	result.Health = &health
-	if err != nil || health.Profile != req.HealthProfile || health.ChecksPassed < 1 {
+	if err != nil || health.Profile != req.HealthProfile || health.ChecksPassed < 1 ||
+		(req.SchemaVersion == QualifiedMaintenanceSchemaVersion && health.ChecksPassed != len(req.Images)) {
 		return held("health")
 	}
 	if err := guard.MaintenanceGuard(ctx, req, "verify-candidate", &backup); err != nil {
