@@ -15,8 +15,17 @@ import (
 
 const maxBackupProviderOutput = 64 * 1024
 const externalProviderSchemaVersion = 1
+const qualifiedProviderSchemaVersion = 2
+
+// Only schema 2 backups attest to one specific, drained maintenance job.
+type BackupJobBinding struct {
+	RequestSHA256 string `json:"request_sha256"`
+	ApprovalID    string `json:"approval_id"`
+	JobID         string `json:"job_id"`
+}
 
 type externalBackupRequest struct {
+	*BackupJobBinding
 	SchemaVersion  int    `json:"schema_version"`
 	Operation      string `json:"operation"`
 	ReleaseID      string `json:"release_id"`
@@ -29,6 +38,7 @@ type externalBackupRequest struct {
 }
 
 type externalBackupResult struct {
+	*BackupJobBinding
 	SchemaVersion   int    `json:"schema_version"`
 	ReleaseID       string `json:"release_id"`
 	TargetID        string `json:"target_id"`
@@ -69,7 +79,7 @@ func (p *ExternalProductionBackupProvider) CreateAndVerify(
 	if err != nil {
 		return BackupEvidence{}, err
 	}
-	payload, err := json.Marshal(externalBackupRequest{
+	in := externalBackupRequest{
 		SchemaVersion:  externalProviderSchemaVersion,
 		Operation:      "create-and-verify",
 		ReleaseID:      request.ReleaseID,
@@ -77,7 +87,19 @@ func (p *ExternalProductionBackupProvider) CreateAndVerify(
 		TargetID:       request.Target.ID,
 		Project:        project.Name,
 		Environment:    request.Target.Environment,
-	})
+	}
+	if request.SchemaVersion == QualifiedMaintenanceSchemaVersion {
+		if request.Validate() != nil || project.Name != request.Target.ID {
+			return BackupEvidence{}, errMaintenancePolicy
+		}
+		hash, err := RequestSHA256(request)
+		if err != nil {
+			return BackupEvidence{}, err
+		}
+		in.SchemaVersion = qualifiedProviderSchemaVersion
+		in.BackupJobBinding = &BackupJobBinding{RequestSHA256: hash, ApprovalID: request.Maintenance.ApprovalID, JobID: request.JobID}
+	}
+	payload, err := json.Marshal(in)
 	if err != nil {
 		return BackupEvidence{}, errors.New("encode production backup request")
 	}
@@ -89,8 +111,10 @@ func (p *ExternalProductionBackupProvider) CreateAndVerify(
 	if err != nil {
 		return BackupEvidence{}, err
 	}
-	if result.SchemaVersion != externalProviderSchemaVersion || result.ReleaseID != request.ReleaseID ||
-		result.TargetID != request.Target.ID {
+	if (in.SchemaVersion == qualifiedProviderSchemaVersion && !exactWireJSON(output, result)) ||
+		result.SchemaVersion != in.SchemaVersion || result.ReleaseID != request.ReleaseID ||
+		result.TargetID != request.Target.ID || (result.BackupJobBinding == nil) != (in.BackupJobBinding == nil) ||
+		(in.BackupJobBinding != nil && *in.BackupJobBinding != *result.BackupJobBinding) {
 		return BackupEvidence{}, errors.New("production backup evidence identity mismatch")
 	}
 	if !identifierPattern.MatchString(result.BackupID) || !digestPattern.MatchString(result.ManifestSHA256) {
@@ -111,6 +135,9 @@ func (p *ExternalProductionBackupProvider) Restore(
 	request Request,
 	backup BackupEvidence,
 ) (RollbackEvidence, error) {
+	if IsMaintenanceVersion(request.SchemaVersion) {
+		return RollbackEvidence{}, errMaintenancePolicy
+	}
 	command, err := validateExternalBackupCommand(p.command)
 	if err != nil {
 		return RollbackEvidence{}, err

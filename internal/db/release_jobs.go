@@ -133,7 +133,7 @@ func (db *DB) CompleteSuccess(
 	updated, err := tx.ExecContext(ctx,
 		`UPDATE release_jobs SET status = 'succeeded', result_json = ?, finished_at = ?
 		 WHERE idempotency_key = ? AND job_id = ? AND target_id = ? AND release_id = ? AND manifest_digest = ?
-		   AND (? <> 3 OR request_sha256 = ?) AND status = 'running'`,
+		   AND (json_extract(request_json, '$.schema_version') NOT IN (3,4) OR (json_extract(request_json, '$.schema_version') = ? AND request_sha256 = ?)) AND status = 'running'`,
 		string(resultJSON), result.FinishedAt, result.IdempotencyKey, result.JobID, result.TargetID, result.ReleaseID, manifestDigest, result.SchemaVersion, result.RequestSHA256,
 	)
 	if err != nil {
@@ -166,13 +166,13 @@ func (db *DB) CompleteFailure(ctx context.Context, result releasejob.Result) err
 		return err
 	}
 	status := "failed"
-	if result.SchemaVersion == releasejob.MaintenanceSchemaVersion && (result.ErrorCode == releasejob.MaintenanceRecoveryRequired || result.ErrorCode == releasejob.MaintenanceReleaseStateUnknown) {
+	if releasejob.IsMaintenanceVersion(result.SchemaVersion) && (result.ErrorCode == releasejob.MaintenanceRecoveryRequired || result.ErrorCode == releasejob.MaintenanceReleaseStateUnknown) {
 		status = "recovery_required"
 	}
 	updated, err := db.conn.ExecContext(ctx,
 		`UPDATE release_jobs SET status = ?, result_json = ?, finished_at = ?
 		 WHERE idempotency_key = ? AND job_id = ? AND target_id = ? AND release_id = ?
-		   AND (? <> 3 OR request_sha256 = ?) AND status = 'running'`,
+		   AND (json_extract(request_json, '$.schema_version') NOT IN (3,4) OR (json_extract(request_json, '$.schema_version') = ? AND request_sha256 = ?)) AND status = 'running'`,
 		status, string(resultJSON), result.FinishedAt, result.IdempotencyKey, result.JobID, result.TargetID, result.ReleaseID, result.SchemaVersion, result.RequestSHA256,
 	)
 	if err != nil {
@@ -197,8 +197,8 @@ func requireOneUpdated(result sql.Result, operation string) error {
 func (db *DB) MaintenanceReceipt(ctx context.Context, q releasejob.StatusQuery) (json.RawMessage, error) {
 	var raw, jobStatus, target, release string
 	err := db.conn.QueryRowContext(ctx, `SELECT result_json,status,target_id,release_id FROM release_jobs
-		WHERE job_id=? AND request_sha256=? AND status IN ('succeeded','failed','recovery_required')`,
-		q.JobID, q.RequestSHA256).Scan(&raw, &jobStatus, &target, &release)
+		WHERE job_id=? AND request_sha256=? AND json_extract(request_json, '$.schema_version')=? AND status IN ('succeeded','failed','recovery_required')`,
+		q.JobID, q.RequestSHA256, q.SchemaVersion).Scan(&raw, &jobStatus, &target, &release)
 	if err != nil {
 		return nil, errors.New("no matching terminal maintenance receipt")
 	}
@@ -206,7 +206,7 @@ func (db *DB) MaintenanceReceipt(ctx context.Context, q releasejob.StatusQuery) 
 	if jobStatus == "recovery_required" {
 		jobStatus = "failed"
 	}
-	if json.Unmarshal([]byte(raw), &r) != nil || q.SchemaVersion != releasejob.MaintenanceSchemaVersion ||
+	if json.Unmarshal([]byte(raw), &r) != nil || !releasejob.IsMaintenanceVersion(q.SchemaVersion) ||
 		r.SchemaVersion != q.SchemaVersion || r.JobID != q.JobID || r.RequestSHA256 != q.RequestSHA256 ||
 		r.TargetID != target || r.ReleaseID != release || r.FinishedAt == nil || r.Status != jobStatus {
 		return nil, errors.New("terminal maintenance receipt identity does not match")

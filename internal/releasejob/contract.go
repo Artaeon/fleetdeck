@@ -4,6 +4,7 @@
 package releasejob
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,9 +14,10 @@ import (
 )
 
 const (
-	SchemaVersion            = 2
-	MaintenanceSchemaVersion = 3
-	MaxRequestSize           = 256 * 1024
+	SchemaVersion                     = 2
+	MaintenanceSchemaVersion          = 3
+	QualifiedMaintenanceSchemaVersion = 4
+	MaxRequestSize                    = 256 * 1024
 )
 
 var (
@@ -23,6 +25,11 @@ var (
 	digestPattern     = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
 	imagePattern      = regexp.MustCompile(`^[a-z0-9]+(?:[._-][a-z0-9]+)*(?:/[a-z0-9]+(?:[._-][a-z0-9]+)*)+@sha256:[a-f0-9]{64}$`)
 )
+
+// IsMaintenanceVersion identifies the two separately enrolled operator protocols.
+func IsMaintenanceVersion(version int) bool {
+	return version == MaintenanceSchemaVersion || version == QualifiedMaintenanceSchemaVersion
+}
 
 type Request struct {
 	SchemaVersion  int                  `json:"schema_version"`
@@ -37,7 +44,18 @@ type Request struct {
 	Recovery       RecoveryPolicy       `json:"recovery"`
 	HealthProfile  string               `json:"health_profile"`
 	Maintenance    *MaintenanceApproval `json:"maintenance,omitempty"`
+	Qualification  *Qualification       `json:"qualification,omitempty"`
 }
+
+type Qualification struct {
+	ProductionTargetID   string  `json:"production_target_id"`
+	StagingTargetID      string  `json:"staging_target_id"`
+	ApprovedBy           string  `json:"approved_by"`
+	ExecutedBy           string  `json:"executed_by"`
+	StagingReceiptSHA256 *string `json:"staging_receipt_sha256,omitempty"`
+}
+
+var actorPattern = regexp.MustCompile(`^operator-[a-f0-9]{64}$`)
 
 type MaintenanceApproval struct {
 	ApprovalID           string `json:"approval_id"`
@@ -75,7 +93,8 @@ type RecoveryPolicy struct {
 
 func Decode(reader io.Reader) (Request, error) {
 	limited := &io.LimitedReader{R: reader, N: MaxRequestSize + 1}
-	decoder := json.NewDecoder(limited)
+	var raw bytes.Buffer
+	decoder := json.NewDecoder(io.TeeReader(limited, &raw))
 	decoder.DisallowUnknownFields()
 
 	var request Request
@@ -93,6 +112,12 @@ func Decode(reader io.Reader) (Request, error) {
 		}
 		return Request{}, fmt.Errorf("decode trailing release job data: %w", err)
 	}
+	if limited.N <= 0 {
+		return Request{}, fmt.Errorf("release job exceeds %d bytes", MaxRequestSize)
+	}
+	if request.SchemaVersion == QualifiedMaintenanceSchemaVersion && !exactWireJSON(raw.Bytes(), request) {
+		return Request{}, errors.New("qualified release must use exact, unique JSON members")
+	}
 	if err := request.Validate(); err != nil {
 		return Request{}, err
 	}
@@ -100,18 +125,25 @@ func Decode(reader io.Reader) (Request, error) {
 }
 
 func (r Request) Validate() error {
-	if r.SchemaVersion != SchemaVersion && r.SchemaVersion != MaintenanceSchemaVersion {
+	if r.SchemaVersion != SchemaVersion && !IsMaintenanceVersion(r.SchemaVersion) {
 		return fmt.Errorf("unsupported release job schema_version %d", r.SchemaVersion)
 	}
-	if r.SchemaVersion == MaintenanceSchemaVersion {
+	if r.SchemaVersion == QualifiedMaintenanceSchemaVersion {
+		if err := r.validateQualification(); err != nil {
+			return err
+		}
+	} else if r.Qualification != nil {
+		return errors.New("qualification requires a version 4 maintenance job")
+	}
+	if IsMaintenanceVersion(r.SchemaVersion) {
 		m := r.Maintenance
-		if r.Target.Environment != "staging" || r.Target.ExpectedCurrentReleaseID == nil ||
+		if (r.SchemaVersion == MaintenanceSchemaVersion && r.Target.Environment != "staging") || r.Target.ExpectedCurrentReleaseID == nil ||
 			r.Target.ID == "" || !r.Backup.Required || r.Migration.Mode != "preflight-and-apply" ||
 			r.Migration.Compatibility != "maintenance-write-freeze" || r.Recovery.Mode != "operator-recovery-only" ||
 			m == nil || !identifierPattern.MatchString(m.ApprovalID) || !identifierPattern.MatchString(m.BackupID) ||
 			!digestPattern.MatchString(m.MigrationSetSHA256) || !digestPattern.MatchString(m.RehearsalSHA256) ||
 			!digestPattern.MatchString(m.BackupManifestSHA256) || m.Announce == nil || *m.Announce {
-			return errors.New("invalid or incomplete staging maintenance release")
+			return errors.New("invalid or incomplete maintenance release")
 		}
 	} else if r.Maintenance != nil {
 		return errors.New("maintenance approval requires the maintenance release schema")
@@ -156,7 +188,7 @@ func (r Request) Validate() error {
 	if r.SchemaVersion == SchemaVersion && r.Target.Environment == "staging" && r.Recovery.Mode != "manual" {
 		return errors.New("staging release jobs require manual recovery")
 	}
-	if r.Target.Environment == "production" {
+	if r.SchemaVersion == SchemaVersion && r.Target.Environment == "production" {
 		if r.Migration.Mode == "preflight-and-apply" && r.Migration.Compatibility != "online-expand-contract" {
 			return errors.New("production migrations require online-expand-contract compatibility")
 		}
@@ -180,6 +212,36 @@ func (r Request) Validate() error {
 		if strings.Contains(image.Reference, ":latest") || !imagePattern.MatchString(image.Reference) {
 			return fmt.Errorf("images[%d].reference must be an immutable lowercase registry digest", i)
 		}
+	}
+	return nil
+}
+
+func (r Request) validateQualification() error {
+	q := r.Qualification
+	if q == nil || !identifierPattern.MatchString(q.ProductionTargetID) || !identifierPattern.MatchString(q.StagingTargetID) ||
+		q.ProductionTargetID == q.StagingTargetID || !actorPattern.MatchString(q.ApprovedBy) || !actorPattern.MatchString(q.ExecutedBy) || q.ApprovedBy == q.ExecutedBy {
+		return errors.New("independent named target pair and operator identities required")
+	}
+	if r.Target.Profile != "standard-core" || r.HealthProfile != r.Target.Profile || len(r.Images) != 3 ||
+		r.Target.ExpectedCurrentReleaseID == nil || *r.Target.ExpectedCurrentReleaseID == r.ReleaseID {
+		return errors.New("qualified maintenance requires the three-component profile and a distinct known predecessor")
+	}
+	for _, im := range r.Images {
+		if im.Component != "api" && im.Component != "web" && im.Component != "core" {
+			return errors.New("component outside the qualified profile")
+		}
+	}
+	switch r.Target.Environment {
+	case "production":
+		if r.Target.ID != q.ProductionTargetID || q.StagingReceiptSHA256 == nil || !digestPattern.MatchString(*q.StagingReceiptSHA256) {
+			return errors.New("production job requires its qualified staging receipt")
+		}
+	case "staging":
+		if r.Target.ID != q.StagingTargetID || q.StagingReceiptSHA256 != nil {
+			return errors.New("qualification exercise requires its isolated staging target")
+		}
+	default:
+		return errors.New("unsupported qualification environment")
 	}
 	return nil
 }

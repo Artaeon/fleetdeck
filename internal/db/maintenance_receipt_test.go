@@ -55,3 +55,50 @@ func TestMaintenanceRecoveryHoldsTargetAndReturnsOnlyBoundTerminalReceipt(t *tes
 		})
 	}
 }
+
+func TestQualifiedReceiptRejectsForgedDowngradeAndRetainsTarget(t *testing.T) {
+	db := openReleaseJobDB(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	req := releaseJobRequest()
+	req.SchemaVersion = 4
+	hash, _ := releasejob.RequestSHA256(req)
+	if _, err := db.Reserve(ctx, req, hash, now); err != nil {
+		t.Fatal(err)
+	}
+	r := releasejob.Result{SchemaVersion: 4, RequestSHA256: hash, JobID: req.JobID, IdempotencyKey: req.IdempotencyKey, TargetID: req.Target.ID, ReleaseID: req.ReleaseID, Status: "failed", ErrorCode: releasejob.MaintenanceRecoveryRequired, FinishedAt: &now}
+	for _, old := range []int{2, 3} {
+		spoof := r
+		spoof.SchemaVersion = old
+		if db.CompleteFailure(ctx, spoof) == nil {
+			t.Fatal("lower version cleared reservation")
+		}
+		spoof.Status = "succeeded"
+		if db.CompleteSuccess(ctx, spoof, req.ManifestDigest) == nil {
+			t.Fatal("lower version forged success")
+		}
+	}
+	if err := db.CompleteFailure(ctx, r); err != nil {
+		t.Fatal(err)
+	}
+	q := releasejob.StatusQuery{SchemaVersion: 3, JobID: req.JobID, RequestSHA256: hash}
+	if _, err := db.MaintenanceReceipt(ctx, q); err == nil {
+		t.Fatal("cross-schema receipt accepted")
+	}
+	q.SchemaVersion = 4
+	raw, err := db.MaintenanceReceipt(ctx, q)
+	expected, _ := json.Marshal(r)
+	if err != nil || string(raw) != string(expected) {
+		t.Fatal("terminal receipt changed", err)
+	}
+	for _, version := range []int{2, 3, 4} {
+		next := req
+		next.SchemaVersion = version
+		next.JobID = "other"
+		next.IdempotencyKey = "other"
+		nextHash, _ := releasejob.RequestSHA256(next)
+		if _, err := db.Reserve(ctx, next, nextHash, now); !errors.Is(err, releasejob.ErrTargetBusy) {
+			t.Fatal("job bypassed durable hold", version, err)
+		}
+	}
+}

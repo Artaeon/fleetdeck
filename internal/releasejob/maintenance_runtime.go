@@ -24,12 +24,14 @@ type guardRequest struct {
 }
 
 type guardResult struct {
-	SchemaVersion        int    `json:"schema_version"`
-	Operation            string `json:"operation"`
-	Project              string `json:"project"`
-	RequestSHA256        string `json:"request_sha256"`
-	BackupManifestSHA256 string `json:"backup_manifest_sha256,omitempty"`
-	Verified             bool   `json:"verified"`
+	SchemaVersion         int     `json:"schema_version"`
+	Operation             string  `json:"operation"`
+	Project               string  `json:"project"`
+	RequestSHA256         string  `json:"request_sha256"`
+	BackupManifestSHA256  string  `json:"backup_manifest_sha256,omitempty"`
+	Verified              bool    `json:"verified"`
+	QualificationVerified *bool   `json:"qualification_verified,omitempty"`
+	StagingReceiptSHA256  *string `json:"staging_receipt_sha256,omitempty"`
 }
 
 // The provider is host policy, never a path or command from the release job.
@@ -68,7 +70,11 @@ func (r *ComposeRuntime) MaintenanceGuard(ctx context.Context, req Request, op s
 	if err != nil {
 		return err
 	}
-	in := guardRequest{1, op, target.project.Name, hash, req, backup}
+	schema := externalProviderSchemaVersion
+	if req.SchemaVersion == QualifiedMaintenanceSchemaVersion {
+		schema = qualifiedProviderSchemaVersion
+	}
+	in := guardRequest{schema, op, target.project.Name, hash, req, backup}
 	data, err := json.Marshal(in)
 	if err != nil {
 		return err
@@ -95,6 +101,16 @@ func validateGuardResponse(in guardRequest, out []byte) error {
 		evidence.SchemaVersion != in.SchemaVersion || !evidence.Verified || evidence.Operation != in.Operation ||
 		evidence.Project != in.Project || evidence.RequestSHA256 != in.RequestSHA256 || evidence.BackupManifestSHA256 != backupHash {
 		return errors.New("unverified maintenance evidence")
+	}
+	if in.SchemaVersion == qualifiedProviderSchemaVersion {
+		q := in.Request.Qualification
+		if !exactWireJSON(out, evidence) || q == nil || evidence.QualificationVerified == nil || !*evidence.QualificationVerified ||
+			(q.StagingReceiptSHA256 == nil) != (evidence.StagingReceiptSHA256 == nil) ||
+			(q.StagingReceiptSHA256 != nil && *q.StagingReceiptSHA256 != *evidence.StagingReceiptSHA256) {
+			return errors.New("unverified maintenance qualification")
+		}
+	} else if evidence.QualificationVerified != nil || evidence.StagingReceiptSHA256 != nil {
+		return errors.New("qualification evidence is outside this guard contract")
 	}
 	return nil
 }

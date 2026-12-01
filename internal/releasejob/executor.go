@@ -107,7 +107,7 @@ func RequestSHA256(request Request) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("marshal release job: %w", err)
 	}
-	if request.SchemaVersion == MaintenanceSchemaVersion {
+	if IsMaintenanceVersion(request.SchemaVersion) {
 		// All strings are bounded ASCII identifiers/digests and the only number
 		// is the integer schema version. Sorted object keys provide the common
 		// JCS representation without changing the historical v2 hash.
@@ -141,7 +141,7 @@ func (e *Executor) Execute(ctx context.Context, request Request) (Result, error)
 		if reservation.Result == nil {
 			return Result{}, errors.New("release job replay has no stored result")
 		}
-		if request.SchemaVersion == MaintenanceSchemaVersion && reservation.Result.Status != "succeeded" {
+		if IsMaintenanceVersion(request.SchemaVersion) && reservation.Result.Status != "succeeded" {
 			return *reservation.Result, errors.New("maintenance release previously failed")
 		}
 		return *reservation.Result, nil
@@ -159,7 +159,7 @@ func (e *Executor) Execute(ctx context.Context, request Request) (Result, error)
 		Status:         "running",
 		StartedAt:      startedAt,
 	}
-	if request.SchemaVersion == MaintenanceSchemaVersion {
+	if IsMaintenanceVersion(request.SchemaVersion) {
 		result.RequestSHA256 = requestHash
 	}
 

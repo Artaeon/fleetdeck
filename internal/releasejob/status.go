@@ -18,7 +18,7 @@ func DecodeStatus(input io.Reader) (StatusQuery, error) {
 	d.DisallowUnknownFields()
 	var q StatusQuery
 	if err := d.Decode(&q); err != nil || !errors.Is(d.Decode(new(json.RawMessage)), io.EOF) ||
-		limited.N <= 0 || q.SchemaVersion != MaintenanceSchemaVersion || !identifierPattern.MatchString(q.JobID) || !digestPattern.MatchString(q.RequestSHA256) {
+		limited.N <= 0 || !IsMaintenanceVersion(q.SchemaVersion) || !identifierPattern.MatchString(q.JobID) || !digestPattern.MatchString(q.RequestSHA256) {
 		return StatusQuery{}, errors.New("invalid maintenance receipt selector")
 	}
 	return q, nil

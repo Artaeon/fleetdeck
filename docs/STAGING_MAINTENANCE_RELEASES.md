@@ -3,7 +3,9 @@
 Schema v3 qualifies a release whose migration requires a verified write freeze.
 It accepts only explicitly enrolled staging projects. The staging CI receiver
 cannot submit these jobs. Existing v2 jobs retain their existing contract on
-ordinary targets. A maintenance target exclusively accepts v3 jobs.
+ordinary targets. A v3 maintenance target exclusively accepts v3 jobs. The separate
+[qualified maintenance protocol](QUALIFIED_MAINTENANCE_RELEASES.md) covers enrolled
+three-service production and staging pairs.
 
 ## Host enrollment
 
