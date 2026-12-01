@@ -51,16 +51,29 @@ type guardRequest struct {
 	Backup        *BackupEvidence `json:"backup,omitempty"`
 }
 
+// A present mode always names the exception. In particular legacy guards
+// cannot supply a null or empty field that used to be an unknown member.
+type guardApprovalMode string
+
+func (m *guardApprovalMode) UnmarshalJSON(raw []byte) error {
+	var mode string
+	if err := json.Unmarshal(raw, &mode); err != nil || mode != SingleOperatorMode {
+		return errors.New("invalid explicit guard approval mode")
+	}
+	*m = guardApprovalMode(mode)
+	return nil
+}
+
 type guardResult struct {
-	ApprovalMode          string  `json:"approval_mode,omitempty"`
-	SchemaVersion         int     `json:"schema_version"`
-	Operation             string  `json:"operation"`
-	Project               string  `json:"project"`
-	RequestSHA256         string  `json:"request_sha256"`
-	BackupManifestSHA256  string  `json:"backup_manifest_sha256,omitempty"`
-	Verified              bool    `json:"verified"`
-	QualificationVerified *bool   `json:"qualification_verified,omitempty"`
-	StagingReceiptSHA256  *string `json:"staging_receipt_sha256,omitempty"`
+	ApprovalMode          guardApprovalMode `json:"approval_mode,omitempty"`
+	SchemaVersion         int               `json:"schema_version"`
+	Operation             string            `json:"operation"`
+	Project               string            `json:"project"`
+	RequestSHA256         string            `json:"request_sha256"`
+	BackupManifestSHA256  string            `json:"backup_manifest_sha256,omitempty"`
+	Verified              bool              `json:"verified"`
+	QualificationVerified *bool             `json:"qualification_verified,omitempty"`
+	StagingReceiptSHA256  *string           `json:"staging_receipt_sha256,omitempty"`
 }
 
 // The provider is host policy, never a path or command from the release job.
@@ -133,7 +146,7 @@ func validateGuardResponse(in guardRequest, out []byte) error {
 	}
 	if in.SchemaVersion == qualifiedProviderSchemaVersion {
 		q := in.Request.Qualification
-		if !exactWireJSON(out, evidence) || q == nil || evidence.ApprovalMode != q.ApprovalMode || evidence.QualificationVerified == nil || !*evidence.QualificationVerified ||
+		if !exactWireJSON(out, evidence) || q == nil || string(evidence.ApprovalMode) != q.ApprovalMode || evidence.QualificationVerified == nil || !*evidence.QualificationVerified ||
 			(q.StagingReceiptSHA256 == nil) != (evidence.StagingReceiptSHA256 == nil) ||
 			(q.StagingReceiptSHA256 != nil && *q.StagingReceiptSHA256 != *evidence.StagingReceiptSHA256) {
 			return errors.New("unverified maintenance qualification")

@@ -95,3 +95,18 @@ func TestSingleOperatorGuardAndReceipt(t *testing.T) {
 		}
 	}
 }
+
+func TestLegacyGuardRejectsExplicitOperatorMode(t *testing.T) {
+	in := guardRequest{SchemaVersion: 1, Project: "example-staging", RequestSHA256: "sha256:" + strings.Repeat("a", 64), Operation: "authorize"}
+	out := guardResult{SchemaVersion: 1, Project: in.Project, RequestSHA256: in.RequestSHA256, Operation: in.Operation, Verified: true}
+	raw, _ := json.Marshal(out)
+	if err := validateGuardResponse(in, raw); err != nil {
+		t.Fatal(err)
+	}
+	for _, value := range []string{`null`, `""`, `"single-operator"`} {
+		bad := strings.Replace(string(raw), "{", `{"approval_mode":`+value+",", 1)
+		if validateGuardResponse(in, []byte(bad)) == nil {
+			t.Fatal("legacy guard accepted an explicit approval mode", value)
+		}
+	}
+}
