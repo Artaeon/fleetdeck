@@ -12,7 +12,35 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"time"
+
+	"github.com/fleetdeck/fleetdeck/internal/config"
 )
+
+func matchesQualification(req Request, policy *config.MaintenanceQualification) bool {
+	q := req.Qualification
+	if q == nil || policy == nil || q.ProductionTargetID != policy.ProductionTargetID || q.StagingTargetID != policy.StagingTargetID {
+		return false
+	}
+	switch q.ApprovalMode {
+	case "":
+		return q.ApprovedBy != q.ExecutedBy
+	case SingleOperatorMode:
+		return q.ApprovedBy == q.ExecutedBy && req.ReleaseID == policy.SingleOperatorReleaseID && req.ManifestDigest == policy.SingleOperatorManifestDigest
+	default:
+		return false
+	}
+}
+
+// Each mutable runtime phase re-resolves its exact target. Historical receipt
+// retrieval does not reopen a window or invoke a provider.
+func withinOperatorWindow(req Request, policy *config.MaintenanceQualification, now time.Time) bool {
+	if req.Qualification.ApprovalMode != SingleOperatorMode {
+		return true
+	}
+	deadline, err := policy.SingleOperatorDeadline()
+	return err == nil && deadline.After(now) && deadline.Sub(now) <= 2*time.Hour
+}
 
 type guardRequest struct {
 	SchemaVersion int             `json:"schema_version"`
@@ -24,6 +52,7 @@ type guardRequest struct {
 }
 
 type guardResult struct {
+	ApprovalMode          string  `json:"approval_mode,omitempty"`
 	SchemaVersion         int     `json:"schema_version"`
 	Operation             string  `json:"operation"`
 	Project               string  `json:"project"`
@@ -104,12 +133,12 @@ func validateGuardResponse(in guardRequest, out []byte) error {
 	}
 	if in.SchemaVersion == qualifiedProviderSchemaVersion {
 		q := in.Request.Qualification
-		if !exactWireJSON(out, evidence) || q == nil || evidence.QualificationVerified == nil || !*evidence.QualificationVerified ||
+		if !exactWireJSON(out, evidence) || q == nil || evidence.ApprovalMode != q.ApprovalMode || evidence.QualificationVerified == nil || !*evidence.QualificationVerified ||
 			(q.StagingReceiptSHA256 == nil) != (evidence.StagingReceiptSHA256 == nil) ||
 			(q.StagingReceiptSHA256 != nil && *q.StagingReceiptSHA256 != *evidence.StagingReceiptSHA256) {
 			return errors.New("unverified maintenance qualification")
 		}
-	} else if evidence.QualificationVerified != nil || evidence.StagingReceiptSHA256 != nil {
+	} else if evidence.ApprovalMode != "" || evidence.QualificationVerified != nil || evidence.StagingReceiptSHA256 != nil {
 		return errors.New("qualification evidence is outside this guard contract")
 	}
 	return nil

@@ -11,10 +11,19 @@ const MaintenanceRecoveryRequired = "MAINTENANCE_RECOVERY_REQUIRED"
 const MaintenanceReleaseStateUnknown = "MAINTENANCE_RELEASE_STATE_UNKNOWN"
 
 type MaintenanceEvidence struct {
+	ApprovalMode         string `json:"approval_mode,omitempty"`
 	ApprovalID           string `json:"approval_id"`
 	FreezeVerified       bool   `json:"freeze_verified"`
 	RestoreDrillVerified bool   `json:"restore_drill_verified"`
 	WritesReleased       bool   `json:"writes_released"`
+}
+
+// ApprovalMode reports the operator contract recorded in a terminal receipt.
+func (r Result) ApprovalMode() string {
+	if r.Maintenance == nil {
+		return ""
+	}
+	return r.Maintenance.ApprovalMode
 }
 
 type maintenanceRuntime interface {
@@ -28,6 +37,9 @@ func (e *Executor) executeMaintenance(ctx context.Context, req Request, result R
 		return e.fail(ctx, result, "authorize", "MAINTENANCE_UNAVAILABLE")
 	}
 	evidence := &MaintenanceEvidence{ApprovalID: req.Maintenance.ApprovalID}
+	if req.Qualification != nil {
+		evidence.ApprovalMode = req.Qualification.ApprovalMode
+	}
 	result.Maintenance = evidence
 	if err := guard.MaintenanceGuard(ctx, req, "authorize", nil); err != nil {
 		return e.fail(ctx, result, "authorize", "MAINTENANCE_APPROVAL_REJECTED")

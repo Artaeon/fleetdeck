@@ -136,7 +136,7 @@ func (r *ComposeRuntime) resolve(request Request) (resolvedTarget, error) {
 		q := request.Qualification
 		if (request.SchemaVersion == QualifiedMaintenanceSchemaVersion) != (q != nil) || (enrollment == nil) != (q == nil) || (q != nil &&
 			(request.SchemaVersion != QualifiedMaintenanceSchemaVersion || request.Target.ID != policy.Project ||
-				q.ProductionTargetID != enrollment.ProductionTargetID || q.StagingTargetID != enrollment.StagingTargetID)) {
+				!matchesQualification(request, enrollment) || !withinOperatorWindow(request, enrollment, time.Now()))) {
 			return resolvedTarget{}, errMaintenancePolicy
 		}
 		for _, image := range request.Images {

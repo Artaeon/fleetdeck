@@ -163,6 +163,11 @@ func (e *Executor) Execute(ctx context.Context, request Request) (Result, error)
 		result.RequestSHA256 = requestHash
 	}
 
+	// Early failures also record which operator rule was requested. Keep the
+	// historical two-person failure receipt encoding unchanged.
+	if request.Qualification != nil && request.Qualification.ApprovalMode == SingleOperatorMode {
+		result.Maintenance = &MaintenanceEvidence{ApprovalID: request.Maintenance.ApprovalID, ApprovalMode: SingleOperatorMode}
+	}
 	current, err := e.store.CurrentRelease(ctx, request.Target.ID)
 	if err != nil {
 		return e.fail(ctx, result, "expected-current-release", "CURRENT_RELEASE_UNAVAILABLE")

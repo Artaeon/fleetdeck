@@ -169,9 +169,12 @@ type ReleaseTargetConfig struct {
 
 // Per-target opt-in. The original staging protocol never accepts a qualification.
 type MaintenanceQualification struct {
-	AllowInventoryEnrollment bool   `toml:"allow_inventory_enrollment"`
-	ProductionTargetID       string `toml:"production_target_id"`
-	StagingTargetID          string `toml:"staging_target_id"`
+	SingleOperatorReleaseID      string `toml:"single_operator_release_id"`
+	SingleOperatorManifestDigest string `toml:"single_operator_manifest_digest"`
+	SingleOperatorValidUntil     string `toml:"single_operator_valid_until"`
+	AllowInventoryEnrollment     bool   `toml:"allow_inventory_enrollment"`
+	ProductionTargetID           string `toml:"production_target_id"`
+	StagingTargetID              string `toml:"staging_target_id"`
 }
 
 type ReleaseMaintenanceConfig struct {
@@ -220,8 +223,22 @@ func (t ReleaseTargetConfig) ValidateMaintenance() error {
 	return nil
 }
 
+// SingleOperatorDeadline returns the fixed UTC end of the enrolled release window.
+func (q MaintenanceQualification) SingleOperatorDeadline() (time.Time, error) {
+	deadline, err := time.Parse(time.RFC3339, q.SingleOperatorValidUntil)
+	if err != nil || !strings.HasSuffix(q.SingleOperatorValidUntil, "Z") {
+		return time.Time{}, errors.New("single-operator deadline requires an explicit RFC3339 UTC time ending in Z")
+	}
+	return deadline, nil
+}
+
 func (t ReleaseTargetConfig) validateQualification() error {
 	q := t.Maintenance.Qualification
+	if q.SingleOperatorReleaseID != "" || q.SingleOperatorManifestDigest != "" || q.SingleOperatorValidUntil != "" {
+		if _, err := q.SingleOperatorDeadline(); err != nil || !releaseIdentifierPattern.MatchString(q.SingleOperatorReleaseID) || !releaseDigestPattern.MatchString(q.SingleOperatorManifestDigest) {
+			return errors.New("single-operator policy requires one exact release, manifest digest and UTC deadline")
+		}
+	}
 	if q.AllowInventoryEnrollment && t.Environment != "production" {
 		return fmt.Errorf("existing inventory enrollment requires a production target")
 	}
@@ -464,6 +481,7 @@ func (c *Config) Validate() error {
 	return nil
 }
 
+var releaseDigestPattern = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
 var releaseIdentifierPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$`)
 
 func validateReleaseConfig(release ReleaseConfig) error {
