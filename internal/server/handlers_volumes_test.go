@@ -50,3 +50,18 @@ func TestHandleDeleteVolumeShellInjection(t *testing.T) {
 		}
 	}
 }
+
+func TestVolumeRemovalRequiresOneExactConfirmation(t *testing.T) {
+	srv, _ := setupTestServer(t)
+	for _, values := range [][]string{nil, {"different"}, {"sample", "sample"}} {
+		req := httptest.NewRequest("DELETE", "https://fleet.example.com/api/volumes/sample", nil)
+		for _, v := range values {
+			req.Header.Add("X-FleetDeck-Confirm-Volume", v)
+		}
+		w := httptest.NewRecorder()
+		srv.server.Handler.ServeHTTP(w, req)
+		if w.Code != http.StatusPreconditionFailed {
+			t.Fatalf("unconfirmed deletion returned %d", w.Code)
+		}
+	}
+}

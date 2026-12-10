@@ -144,7 +144,8 @@ type provider struct {
 	sent []monitor.Alert
 }
 
-func (p *provider) Name() string { return p.name }
+func (p *provider) DestinationIdentity() string { return strings.Repeat("a", 64) }
+func (p *provider) Name() string                { return p.name }
 func (p *provider) Send(alert monitor.Alert) error {
 	p.sent = append(p.sent, alert)
 	if p.fail {

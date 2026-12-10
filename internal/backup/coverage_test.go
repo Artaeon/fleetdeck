@@ -10,9 +10,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/fleetdeck/fleetdeck/internal/config"
-	"github.com/fleetdeck/fleetdeck/internal/db"
 )
 
 // ---------------------------------------------------------------------------
@@ -543,14 +540,14 @@ func TestRetentionMaxCountDeletesOldestFirst(t *testing.T) {
 	database := newTestDB(t)
 	p := createProject(t, database, "ret-oldest-first")
 
-	cfg := config.DefaultConfig()
+	cfg := retentionConfig(t)
 	cfg.Backup.MaxManualBackups = 2
 	cfg.Backup.MaxSnapshots = 100
 	cfg.Backup.MaxAgeDays = 0
 
 	var ids []string
 	for i := 0; i < 5; i++ {
-		b := createBackupRecord(t, database, p.ID, "manual", "user")
+		b := createBackupRecord(t, cfg, database, p.ID, "manual", "user")
 		ids = append(ids, b.ID)
 		time.Sleep(10 * time.Millisecond)
 	}
@@ -584,18 +581,18 @@ func TestRetentionIndependentPerType(t *testing.T) {
 	database := newTestDB(t)
 	p := createProject(t, database, "ret-per-type")
 
-	cfg := config.DefaultConfig()
+	cfg := retentionConfig(t)
 	cfg.Backup.MaxManualBackups = 1
 	cfg.Backup.MaxSnapshots = 1
 	cfg.Backup.MaxAgeDays = 0
 
 	// Create 3 manual and 3 snapshot backups
 	for i := 0; i < 3; i++ {
-		createBackupRecord(t, database, p.ID, "manual", "user")
+		createBackupRecord(t, cfg, database, p.ID, "manual", "user")
 		time.Sleep(10 * time.Millisecond)
 	}
 	for i := 0; i < 3; i++ {
-		createBackupRecord(t, database, p.ID, "snapshot", "pre-stop")
+		createBackupRecord(t, cfg, database, p.ID, "snapshot", "pre-stop")
 		time.Sleep(10 * time.Millisecond)
 	}
 
@@ -618,14 +615,14 @@ func TestRetentionMaxCountEqualsOneKeepsNewest(t *testing.T) {
 	database := newTestDB(t)
 	p := createProject(t, database, "ret-max-one")
 
-	cfg := config.DefaultConfig()
+	cfg := retentionConfig(t)
 	cfg.Backup.MaxManualBackups = 1
 	cfg.Backup.MaxSnapshots = 100
 	cfg.Backup.MaxAgeDays = 0
 
 	var lastID string
 	for i := 0; i < 4; i++ {
-		b := createBackupRecord(t, database, p.ID, "manual", "user")
+		b := createBackupRecord(t, cfg, database, p.ID, "manual", "user")
 		lastID = b.ID
 		time.Sleep(10 * time.Millisecond)
 	}
@@ -653,29 +650,11 @@ func TestRetentionDeleteRemovesBackupFiles(t *testing.T) {
 	database := newTestDB(t)
 	p := createProject(t, database, "ret-file-cleanup")
 
-	// Create backup directories that should be cleaned up
+	cfg := retentionConfig(t)
 	dirs := make([]string, 3)
-	for i := 0; i < 3; i++ {
-		dir := t.TempDir()
-		subDir := filepath.Join(dir, "backup-data")
-		os.MkdirAll(subDir, 0700)
-		os.WriteFile(filepath.Join(subDir, "manifest.json"), []byte("{}"), 0644)
-
-		b := &db.BackupRecord{
-			ProjectID: p.ID,
-			Type:      "manual",
-			Trigger:   "user",
-			Path:      subDir,
-			SizeBytes: 100,
-		}
-		if err := database.CreateBackupRecord(b); err != nil {
-			t.Fatalf("create: %v", err)
-		}
-		dirs[i] = subDir
-		time.Sleep(10 * time.Millisecond)
+	for i := range dirs {
+		dirs[i] = createBackupRecord(t, cfg, database, p.ID, "manual", "user").Path
 	}
-
-	cfg := config.DefaultConfig()
 	cfg.Backup.MaxManualBackups = 1
 	cfg.Backup.MaxSnapshots = 100
 	cfg.Backup.MaxAgeDays = 0
@@ -698,14 +677,16 @@ func TestRetentionDeleteRemovesBackupFiles(t *testing.T) {
 
 func TestRetentionNegativeMaxCountDisables(t *testing.T) {
 	database := newTestDB(t)
+	cfg := retentionConfig(t)
 	p := createProject(t, database, "ret-negative")
 
 	for i := 0; i < 5; i++ {
-		createBackupRecord(t, database, p.ID, "manual", "user")
+		createBackupRecord(t, cfg, database, p.ID, "manual", "user")
 	}
 
 	// Negative maxCount should be treated like zero (disabled)
-	if err := enforceMaxCount(database, p.ID, "manual", -1); err != nil {
+	cfg.Backup.MaxManualBackups = -1
+	if err := EnforceRetention(cfg, database, p.ID); err != nil {
 		t.Fatalf("enforce max count: %v", err)
 	}
 
@@ -985,16 +966,8 @@ func TestVerifyBackupEmptyManifest(t *testing.T) {
 	data, _ := json.MarshalIndent(manifest, "", "  ")
 	os.WriteFile(filepath.Join(dir, "manifest.json"), data, 0644)
 
-	results, err := VerifyBackup(dir)
-	if err != nil {
-		t.Fatalf("verify: %v", err)
-	}
-
-	if len(results) != 0 {
-		t.Errorf("expected 0 results for empty manifest, got %d", len(results))
-	}
-	if HasFailures(results) {
-		t.Error("expected no failures for empty manifest")
+	if _, err := VerifyBackup(dir); err == nil {
+		t.Fatal("empty manifest cannot prove a recoverable backup")
 	}
 }
 

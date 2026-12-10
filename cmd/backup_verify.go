@@ -3,7 +3,6 @@ package cmd
 import (
 	"fmt"
 	"os"
-	"strings"
 
 	"github.com/fleetdeck/fleetdeck/internal/backup"
 	"github.com/fleetdeck/fleetdeck/internal/ui"
@@ -27,25 +26,14 @@ Database dumps and volume archives are verified as valid gzip streams.`,
 
 		backupID := args[1]
 
-		// Find the backup by prefix match
-		backups, err := d.ListBackupRecords(p.ID, 0)
+		record, err := backup.ResolveRecord(d, p.ID, backupID)
 		if err != nil {
 			return err
 		}
-
-		var foundPath string
-		var foundID string
-		for _, b := range backups {
-			if strings.HasPrefix(b.ID, backupID) {
-				foundPath = b.Path
-				foundID = b.ID
-				break
-			}
+		if _, err := backup.ManagedManifest(cfg, p, record); err != nil {
+			return err
 		}
-		if foundPath == "" {
-			return fmt.Errorf("backup %q not found for project %s", backupID, p.Name)
-		}
-
+		foundPath, foundID := record.Path, record.ID
 		ui.Info("Verifying backup %s for %s...", foundID[:minInt(12, len(foundID))], ui.Bold(p.Name))
 		fmt.Println()
 

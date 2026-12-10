@@ -62,3 +62,43 @@ func TestRateLimiterBoundsVisitorMemory(t *testing.T) {
 		t.Fatal("overflow budget was reset by a new identity")
 	}
 }
+
+func TestLoginLimitGroupsRotatingIPv6OnlyWithinNetwork(t *testing.T) {
+	t.Setenv("FLEETDECK_TRUST_PROXY_IPS", "")
+	handler := loginRateLimit(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })
+	for i := 1; i <= 7; i++ {
+		r := httptest.NewRequest("POST", "https://example.invalid/login", nil)
+		r.RemoteAddr = fmt.Sprintf("[2001:db8:1::%d]:4321", i)
+		if i == 7 {
+			r.RemoteAddr = "[2001:db8:2::1]:4321"
+		}
+		w := httptest.NewRecorder()
+		handler(w, r)
+		want := 204
+		if i == 6 {
+			want = 429
+		}
+		if w.Code != want {
+			t.Fatalf("request %d returned %d", i, w.Code)
+		}
+	}
+}
+
+func TestAmbiguousProxyAndMixedAPIIdentityDenied(t *testing.T) {
+	srv, _ := setupAuthTestServer(t)
+	for _, mixed := range []bool{false, true} {
+		r := httptest.NewRequest("GET", "https://fleet.example.com/api/projects", nil)
+		r.Header.Set("Authorization", "Bearer "+srv.apiToken)
+		if mixed {
+			r.AddCookie(&http.Cookie{Name: srv.sessionCookieName(), Value: "unused"})
+		} else {
+			r.Header.Add("X-Forwarded-For", "192.0.2.1")
+			r.Header.Add("X-Forwarded-For", "192.0.2.2")
+		}
+		w := httptest.NewRecorder()
+		srv.server.Handler.ServeHTTP(w, r)
+		if w.Code != 400 {
+			t.Fatalf("ambiguous request status %d", w.Code)
+		}
+	}
+}

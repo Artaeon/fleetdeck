@@ -513,7 +513,7 @@ func TestSecurityHeadersPresent(t *testing.T) {
 			"X-Frame-Options":         "DENY",
 			"X-Content-Type-Options":  "nosniff",
 			"Referrer-Policy":         "strict-origin-when-cross-origin",
-			"Content-Security-Policy": "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'",
+			"Content-Security-Policy": "default-src 'none'; script-src 'self'; script-src-attr 'none'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'",
 		}
 
 		for name, expected := range headers {
@@ -1002,8 +1002,11 @@ func authenticateHandlerTests(srv *Server) {
 	srv.server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r = r.Clone(r.Context())
 		r.TLS = &tls.ConnectionState{}
-		r.Header.Set("Authorization", "Bearer "+srv.apiToken)
-		r.AddCookie(&http.Cookie{Name: "fleetdeck_session", Value: session})
+		if strings.HasPrefix(r.URL.Path, "/api/") || r.URL.Path == "/metrics" || r.URL.Path == "/logout" {
+			r.Header.Set("Authorization", "Bearer "+srv.apiToken)
+		} else {
+			r.AddCookie(&http.Cookie{Name: "fleetdeck_session", Value: session})
+		}
 		handler.ServeHTTP(w, r)
 	})
 }

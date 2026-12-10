@@ -93,12 +93,26 @@ test "$(sql 'SELECT value FROM proof')" = before
 test -n "$(compose ps -q --status running app)"
 # Valid gzip, invalid SQL: verification alone cannot detect this failure.
 python3 - "$manifest" <<'PY'
-import gzip, json, pathlib, sys
+import gzip, hashlib, json, pathlib, sys
 manifest = pathlib.Path(sys.argv[1])
-components = json.loads(manifest.read_text())['components']
+document = json.loads(manifest.read_text())
+components = document['components']
 dump = next(c for c in components if c['type'] == 'database')
+assert dump['checksum'] == hashlib.sha256((manifest.parent / dump['path']).read_bytes()).hexdigest()
 with gzip.open(manifest.parent / dump['path'], 'wb') as output:
     output.write(b'SELECT nonexistent_fixture_column;\nCREATE TABLE must_not_run(id int);\n')
+PY
+# A different, well-formed gzip must be rejected before stopping a writer.
+if cli rollback "$name" --backup-id "$id" --no-snapshot; then exit 1; fi
+test -n "$(compose ps -q --status running app)"
+# Exercise SQL failure independently with a matching synthetic checksum.
+python3 - "$manifest" <<'PY'
+import hashlib, json, pathlib, sys
+p = pathlib.Path(sys.argv[1])
+m = json.loads(p.read_text())
+dump = next(c for c in m['components'] if c['type'] == 'database')
+dump['checksum'] = hashlib.sha256((p.parent / dump['path']).read_bytes()).hexdigest()
+p.write_text(json.dumps(m))
 PY
 if cli rollback "$name" --backup-id "$id" --no-snapshot; then
   echo 'SQL import failure was reported as successful restore' >&2; exit 1

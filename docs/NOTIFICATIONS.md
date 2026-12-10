@@ -263,3 +263,5 @@ in the future are **unknown**. Missing, invalid or oversized state files show an
 unavailable state instead of an empty healthy overview. The UI refreshes every
 15 seconds and clears prior results if that refresh fails. This is the local
 monitor's last observation, not historical uptime or a multi-server control plane.
+
+[Operator-facing SSH and security notifications](OPERATOR_NOTIFICATIONS.md)

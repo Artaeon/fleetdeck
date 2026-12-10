@@ -36,6 +36,9 @@ func VerifyBackup(backupPath string) ([]VerifyResult, error) {
 		return nil, fmt.Errorf("reading manifest: %w", err)
 	}
 
+	if len(manifest.Components) == 0 {
+		return nil, fmt.Errorf("empty manifest has no recoverable components")
+	}
 	return verifyManifest(backupPath, manifest), nil
 }
 
@@ -145,7 +148,11 @@ func verifyGzipFile(reader io.Reader, comp ComponentInfo) VerifyResult {
 	defer gz.Close()
 
 	// Read through the entire stream to verify integrity
-	if _, err := io.Copy(io.Discard, gz); err != nil {
+	n, err := io.Copy(io.Discard, gz)
+	if err == nil && n == 0 && comp.Type == "database" {
+		err = fmt.Errorf("empty database dump")
+	}
+	if err != nil {
 		return VerifyResult{
 			Component: comp,
 			Status:    VerifyFailed,

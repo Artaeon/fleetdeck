@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/fleetdeck/fleetdeck/internal/audit"
+	"github.com/fleetdeck/fleetdeck/internal/backup"
 	"github.com/fleetdeck/fleetdeck/internal/migrate"
 	"github.com/fleetdeck/fleetdeck/internal/ui"
 	"github.com/spf13/cobra"
@@ -163,15 +164,9 @@ before it ran.`,
 		}
 
 		ui.Info("Restoring %s from pre-migration snapshot %s...", ui.Bold(p.Name), shortID(snapshotID))
-		// Reuse the existing rollback-to-specific-backup path. findBackupByPrefix
-		// is shared with cmd/rollback.go.
-		backups, err := d.ListBackupRecords(p.ID, 0)
+		match, err := backup.ResolveRecord(d, p.ID, snapshotID)
 		if err != nil {
 			return err
-		}
-		match := findBackupByPrefix(backups, snapshotID)
-		if match == nil {
-			return fmt.Errorf("snapshot %s no longer exists (retention may have pruned it)", shortID(snapshotID))
 		}
 		return restoreBackupRecord(p, match)
 	},

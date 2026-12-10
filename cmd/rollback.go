@@ -60,12 +60,13 @@ func runRollback(cmd *cobra.Command, args []string) error {
 
 	switch {
 	case backupID != "":
-		// Find by ID prefix
-		selected = findBackupByPrefix(backups, backupID)
-		if selected == nil {
-			return fmt.Errorf("backup %q not found for project %s", backupID, p.Name)
+		if useLatest {
+			return fmt.Errorf("choose either --latest or --backup-id")
 		}
-
+		selected, err = backup.ResolveRecord(d, p.ID, backupID)
+		if err != nil {
+			return err
+		}
 	case useLatest:
 		// The list is ordered by created_at DESC, so index 0 is the most recent
 		selected = backups[0]
@@ -82,6 +83,9 @@ func runRollback(cmd *cobra.Command, args []string) error {
 		}
 	}
 
+	if _, err := backup.ManagedManifest(cfg, p, selected); err != nil {
+		return err
+	}
 	// Create pre-rollback snapshot unless --no-snapshot
 	noSnapshot, _ := cmd.Flags().GetBool("no-snapshot")
 	if !noSnapshot {
@@ -119,21 +123,15 @@ func runRollback(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-func findBackupByPrefix(backups []*db.BackupRecord, prefix string) *db.BackupRecord {
-	for _, b := range backups {
-		if strings.HasPrefix(b.ID, prefix) {
-			return b
-		}
-	}
-	return nil
-}
-
 // restoreBackupRecord runs the full restore pipeline for an existing
 // backup record and refreshes the project's running status. Shared
 // between 'fleetdeck rollback' and 'fleetdeck migrate rollback' so both
 // commands converge on identical restore semantics — one bug surface
 // rather than two.
 func restoreBackupRecord(p *db.Project, record *db.BackupRecord) error {
+	if _, err := backup.ManagedManifest(cfg, p, record); err != nil {
+		return err
+	}
 	shortID := record.ID[:minInt(12, len(record.ID))]
 	ui.Info("Restoring %s from backup %s...", ui.Bold(p.Name), shortID)
 	fmt.Println()

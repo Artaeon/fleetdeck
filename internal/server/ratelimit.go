@@ -3,6 +3,7 @@ package server
 import (
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"strings"
 	"sync"
@@ -105,12 +106,26 @@ func clientIP(r *http.Request) string {
 	return remote
 }
 
+// Group rotating IPv6 privacy addresses for login throttling. Canonicalize
+// IPv4-mapped addresses so a second spelling cannot create another budget.
+func loginSource(r *http.Request) string {
+	ip, err := netip.ParseAddr(clientIP(r))
+	if err != nil {
+		return "unknown"
+	}
+	ip = ip.Unmap().WithZone("")
+	if ip.Is6() {
+		return netip.PrefixFrom(ip, 64).Masked().String()
+	}
+	return ip.String()
+}
+
 // loginRateLimit limits attempts independently from API traffic so a busy
 // dashboard cannot consume the login budget, and logins cannot exhaust memory.
 func loginRateLimit(next http.HandlerFunc) http.HandlerFunc {
 	limiter := newIPLimiter(rate.Every(12*time.Second), 5)
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !limiter.getLimiter(clientIP(r)).Allow() {
+		if !limiter.getLimiter(loginSource(r)).Allow() {
 			w.Header().Set("Retry-After", "12")
 			writeError(w, http.StatusTooManyRequests, "too many login attempts; try again later")
 			return

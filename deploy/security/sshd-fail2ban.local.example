@@ -1,0 +1,13 @@
+# Review on a disposable host first. Set the actual SSH port before installing.
+# Keep the distribution's tested firewall action and existing recovery rules.
+[sshd]
+enabled = true
+backend = systemd
+mode = normal
+port = 22
+usedns = no
+maxretry = 5
+findtime = 10m
+bantime = 15m
+bantime.increment = true
+bantime.maxtime = 4h

@@ -75,16 +75,17 @@ func (ExecRunner) Run(ctx context.Context, name string, args ...string) ([]byte,
 }
 
 type Checker struct {
-	Runner       Runner
-	HTTP         *http.Client
-	API          string
-	Now          func() time.Time
-	ScanTimeout  time.Duration
-	HostOS       string
-	IndexStamp   string
-	RebootMarker string
-	SourceCommit string
-	SourceBranch string
+	IncludeCandidates bool
+	Runner            Runner
+	HTTP              *http.Client
+	API               string
+	Now               func() time.Time
+	ScanTimeout       time.Duration
+	HostOS            string
+	IndexStamp        string
+	RebootMarker      string
+	SourceCommit      string
+	SourceBranch      string
 }
 
 func New() *Checker {
@@ -207,9 +208,17 @@ func (c *Checker) Run(ctx context.Context, repository, installed string) Report 
 	sort.Slice(report.Containers, func(i, j int) bool { return report.Containers[i].ID < report.Containers[j].ID })
 	return report
 }
+
+// CheckRelease performs only the configured version comparison.
+func (c *Checker) CheckRelease(ctx context.Context, repo, installed string) Check {
+	return c.release(ctx, repo, installed)
+}
 func (c *Checker) release(ctx context.Context, repo, installed string) Check {
 	if c.SourceBranch != "" {
 		return c.sourceRelease(ctx, repo, installed)
+	}
+	if c.IncludeCandidates {
+		return c.candidateRelease(ctx, repo, installed)
 	}
 	result := Check{Status: "unknown", Installed: installed}
 	if !repositoryPattern.MatchString(repo) {

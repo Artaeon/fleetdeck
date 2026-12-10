@@ -1,0 +1,11 @@
+[Unit]
+Description=Check the approved host configuration regularly
+
+[Timer]
+OnBootSec=90s
+OnUnitInactiveSec=2min
+RandomizedDelaySec=15s
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

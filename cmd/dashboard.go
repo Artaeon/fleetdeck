@@ -52,6 +52,11 @@ var dashboardCmd = &cobra.Command{
 			return err
 		}
 
+		bindings, _ := cmd.Flags().GetString("operator-bindings")
+		if err := srv.ConfigureOperators(bindings); err != nil {
+			return err
+		}
+
 		// Graceful shutdown
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
@@ -95,5 +100,6 @@ func init() {
 	dashboardCmd.Flags().String("tls-key", "", "Dashboard server private key PEM file")
 	dashboardCmd.Flags().String("client-ca", "", "CA bundle for dashboard client certificates")
 	dashboardCmd.Flags().StringArray("allow-client-cert", nil, "Authorized device leaf certificate PEM file (repeat for each device)")
+	dashboardCmd.Flags().String("operator-bindings", "", "Private live allowlist of OIDC subject and device hashes")
 	rootCmd.AddCommand(dashboardCmd)
 }

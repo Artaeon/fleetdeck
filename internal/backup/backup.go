@@ -46,7 +46,24 @@ func CreateBackup(cfg *config.Config, database *db.DB, project *db.Project, back
 	backupID := uuid.New().String()
 	backupDir := filepath.Join(cfg.Backup.BasePath, project.Name, backupID)
 
-	if err := os.MkdirAll(backupDir, 0700); err != nil {
+	if !filepath.IsAbs(cfg.Backup.BasePath) || !dockerObjectName.MatchString(project.Name) {
+		return nil, fmt.Errorf("require an absolute private backup root and a valid project name")
+	}
+	if err := os.MkdirAll(cfg.Backup.BasePath, 0700); err != nil {
+		return nil, err
+	}
+	root, err := os.OpenRoot(cfg.Backup.BasePath)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	if err = root.Mkdir(project.Name, 0700); err != nil && !os.IsExist(err) {
+		return nil, err
+	}
+	if err = checkPath(root, project.Name, true, false); err != nil {
+		return nil, err
+	}
+	if err = root.Mkdir(project.Name+"/"+backupID, 0700); err != nil {
 		return nil, fmt.Errorf("creating backup directory: %w", err)
 	}
 
@@ -96,6 +113,13 @@ func CreateBackup(cfg *config.Config, database *db.DB, project *db.Project, back
 		if err != nil {
 			return nil, fmt.Errorf("database dump failed: %w", err)
 		} else if len(dbComponents) > 0 {
+			for i := range dbComponents {
+				digest, err := fileSHA256(filepath.Join(backupDir, dbComponents[i].Path))
+				if err != nil {
+					return nil, fmt.Errorf("hashing database dump: %w", err)
+				}
+				dbComponents[i].Checksum = digest
+			}
 			manifest.Components = append(manifest.Components, dbComponents...)
 			ui.Success("Database dumps created (%d databases)", len(dbComponents))
 		} else {
@@ -144,6 +168,11 @@ func CreateBackup(cfg *config.Config, database *db.DB, project *db.Project, back
 		Trigger:   trigger,
 		Path:      backupDir,
 		SizeBytes: totalSize,
+	}
+	// Every caller gets the same integrity guarantee before the new row
+	// becomes eligible for restore or retention.
+	if _, err := VerifyManaged(cfg, project, record); err != nil {
+		return nil, fmt.Errorf("verifying new backup: %w", err)
 	}
 	if err := database.CreateBackupRecord(record); err != nil {
 		// Database record failed — clean up orphaned backup directory

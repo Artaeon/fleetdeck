@@ -46,6 +46,7 @@ type Server struct {
 	apiToken      string
 	metricsToken  string
 	oidc          *oidcLogin
+	operatorFile  string
 	deploymentMu  sync.Map // maps project name -> *sync.Mutex
 	rateLimiter   *ipLimiter
 	metrics       *Metrics
@@ -129,7 +130,7 @@ func securityHeaders(next http.Handler) http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")
 		w.Header().Set("Permissions-Policy", "geolocation=(), microphone=(), camera=()")
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'")
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; script-src-attr 'none'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'")
 		next.ServeHTTP(w, r)
 	})
 }
@@ -283,9 +284,6 @@ func New(cfg *config.Config, database *db.DB, addr string) *Server {
 
 	// Wrap the mux with metrics counting and rate limiting.
 	metricsMiddleware := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if cfg.Fleet.Enabled {
-			w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
-		}
 		s.metrics.incRequests()
 		sw := &statusResponseWriter{ResponseWriter: w, statusCode: http.StatusOK}
 		mux.ServeHTTP(sw, r)
@@ -303,7 +301,7 @@ func New(cfg *config.Config, database *db.DB, addr string) *Server {
 	//   metricsMiddleware    — count requests + errors
 	s.server = &http.Server{
 		Addr:           addr,
-		Handler:        requestIDMiddleware(requestLogger(securityHeaders(handler))),
+		Handler:        requestIDMiddleware(requestLogger(securityHeaders(s.checkRequestCredentials(handler)))),
 		ReadTimeout:    15 * time.Second,
 		WriteTimeout:   30 * time.Second,
 		IdleTimeout:    60 * time.Second,
@@ -333,6 +331,10 @@ func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 
 		// Check Authorization header
 		auth := r.Header.Get("Authorization")
+		if auth != "" && len(r.CookiesNamed(s.sessionCookieName())) > 0 {
+			writeError(w, http.StatusBadRequest, "choose either browser or API credentials")
+			return
+		}
 		if !s.cfg.Server.OIDC.Enabled && strings.HasPrefix(auth, "Bearer ") {
 			token := strings.TrimPrefix(auth, "Bearer ")
 			if subtle.ConstantTimeCompare([]byte(token), []byte(s.apiToken)) == 1 {
@@ -343,12 +345,12 @@ func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 
 		// Check session cookie
 		if cookie, err := r.Cookie(s.sessionCookieName()); err == nil {
-			if s.sessions.validSession(cookie.Value, requestDevice(r), s.cfg.Server.OIDC.Enabled) {
+			if s.browserAuthorized(r, cookie.Value) {
 				if !safeCookieRequest(r) {
 					writeError(w, http.StatusForbidden, "invalid browser request origin or transport")
 					return
 				}
-				next(w, r)
+				s.auditMutation(next, w, r, cookie.Value)
 				return
 			}
 		}
@@ -371,7 +373,7 @@ func (s *Server) requirePageAuth(next http.HandlerFunc) http.HandlerFunc {
 		}
 
 		if cookie, err := r.Cookie(s.sessionCookieName()); err == nil {
-			if s.sessions.validSession(cookie.Value, requestDevice(r), s.cfg.Server.OIDC.Enabled) {
+			if s.browserAuthorized(r, cookie.Value) {
 				if !safeCookieRequest(r) {
 					writeError(w, http.StatusForbidden, "invalid browser request origin or transport")
 					return
@@ -403,13 +405,17 @@ func (s *Server) handleLoginSubmit(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "token login is disabled; sign in through Authelia")
 		return
 	}
-	if !safeTransport(r) || (r.Header.Get("Origin") != "" && !sameOrigin(r)) {
+	if !safeTransport(r) || (len(r.Header.Values("Origin")) != 0 && !sameOrigin(r)) {
 		writeError(w, http.StatusForbidden, "HTTPS or direct loopback access with a matching origin is required")
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<16) // 64KB limit
 	if err := r.ParseForm(); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid form data")
+		return
+	}
+	if len(r.PostForm["token"]) > 1 {
+		writeError(w, http.StatusBadRequest, "ambiguous credentials")
 		return
 	}
 	token := r.PostForm.Get("token")
@@ -420,6 +426,7 @@ func (s *Server) handleLoginSubmit(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusServiceUnavailable, "unable to create session")
 			return
 		}
+		audit.Log("auth.login", "", "token browser session", true)
 		// Reauthentication replaces the current browser session.
 		if previous, err := r.Cookie("fleetdeck_session"); err == nil {
 			s.sessions.revoke(previous.Value)
@@ -437,6 +444,7 @@ func (s *Server) handleLoginSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	audit.Log("auth.login", "", "token browser session", false)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(http.StatusUnauthorized)
 	w.Write([]byte(loginErrorHTML))
@@ -717,27 +725,26 @@ func (s *Server) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	keepData := r.URL.Query().Get("keep-data") == "true"
-
+	if r.URL.Query().Has("keep-data") && (len(r.URL.Query()["keep-data"]) != 1 || r.URL.Query().Get("keep-data") != "true") {
+		writeError(w, 409, "the portal keeps project files, review any permanent removal on the host")
+		return
+	}
 	mu := s.projectMutex(name)
 	mu.Lock()
 	defer mu.Unlock()
-
-	// Stop containers
-	_ = project.ComposeDown(p.ProjectPath)
-
-	// Remove data unless asked to keep it
-	if !keepData {
-		os.RemoveAll(p.ProjectPath)
-	}
-
-	// Remove from database
-	if err := s.db.DeleteProject(name); err != nil {
-		writeError(w, http.StatusInternalServerError, fmt.Sprintf("deleting from database: %v", err))
+	// Deregister only a stopped project. A registration with stored
+	// history or credentials must remain available for recovery.
+	current, err := s.db.GetProject(name)
+	if err != nil || current.ID != p.ID || current.Status != "stopped" {
+		writeError(w, 409, "stop the project before removing its registration")
 		return
 	}
-
-	audit.Log("project.destroy", name, fmt.Sprintf("keep_data=%v via=api", keepData), true)
+	// Remove from database
+	if err := s.db.UnregisterStopped(name, p.ID); err != nil {
+		writeError(w, 409, "registration retained, check stored records and project state")
+		return
+	}
+	audit.Log("project.unregister", name, "files preserved via API", true)
 	writeJSON(w, map[string]string{"status": "deleted"})
 }
 
@@ -956,8 +963,12 @@ func (s *Server) handleCreateBackup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	mu := s.projectMutex(name)
+	mu.Lock()
+	defer mu.Unlock()
 	record, err := backup.CreateBackup(s.cfg, s.db, p, "manual", "api", backup.Options{})
 	if err != nil {
+		audit.Log("backup.create", name, "verification or creation failed via API", false)
 		writeError(w, http.StatusInternalServerError, fmt.Sprintf("backup failed: %v", err))
 		return
 	}
@@ -1010,7 +1021,20 @@ func (s *Server) handleRestoreBackup(w http.ResponseWriter, r *http.Request) {
 	mu.Lock()
 	defer mu.Unlock()
 
+	if _, err := backup.ManagedManifest(s.cfg, p, record); err != nil {
+		writeError(w, http.StatusConflict, "invalid managed backup")
+		return
+	}
+	if s.cfg.Backup.AutoSnapshot {
+		_, err := backup.CreateBackup(s.cfg, s.db, p, "snapshot", "pre-restore", backup.Options{})
+		if err != nil {
+			audit.Log("backup.create", name, "pre-restore snapshot failed", false)
+			writeError(w, http.StatusConflict, "safety snapshot failed, restore cancelled")
+			return
+		}
+	}
 	if err := backup.RestoreBackup(record.Path, p.ProjectPath, backup.RestoreOptions{}); err != nil {
+		audit.Log("backup.restore", name, "restore failed via API", false)
 		writeError(w, http.StatusInternalServerError, fmt.Sprintf("restore failed: %v", err))
 		return
 	}
@@ -1052,17 +1076,14 @@ func (s *Server) handleDeleteBackup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Remove backup files from disk
-	if record.Path != "" {
-		os.RemoveAll(record.Path)
-	}
-
-	// Remove from database
-	if err := s.db.DeleteBackupRecord(backupID); err != nil {
-		writeError(w, http.StatusInternalServerError, fmt.Sprintf("deleting backup record: %v", err))
+	mu := s.projectMutex(name)
+	mu.Lock()
+	defer mu.Unlock()
+	if err := backup.Remove(s.cfg, s.db, p.ID, backupID); err != nil {
+		audit.Log("backup.delete", name, "removal stopped", false)
+		writeError(w, http.StatusConflict, "backup removal stopped, check the managed path and verified replacement")
 		return
 	}
-
 	audit.Log("backup.delete", name, fmt.Sprintf("backup_id=%s via=api", backupID), true)
 	writeJSON(w, map[string]string{"status": "deleted"})
 }

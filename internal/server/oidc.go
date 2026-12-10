@@ -264,6 +264,10 @@ func (s *Server) completeOIDC(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if !s.operatorAllowed(id.Subject, requestDevice(r)) {
+		fail("personal_device")
+		return
+	}
 	expires := now.Add(oidcSessionLifetime)
 	if id.Expiry.Before(expires) {
 		expires = id.Expiry

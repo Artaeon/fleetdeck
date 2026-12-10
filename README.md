@@ -106,6 +106,10 @@ application dependencies still need their own checks.
 
 ## Recovery before confidence
 
+**Upgrade notice.** Review [project retirement and API changes](docs/RECOVERY_SAFETY.md#changes-to-project-retirement).
+The destroy command preserves files, service accounts and repositories. Review
+remaining access separately. Stored recovery records prevent unregistering.
+
 Protected source updates verify a server-side snapshot before replacing files.
 Stateful writers stop during backup/build, so this path has a maintenance window.
 Existing `.env`, referenced private files and persistent data are preserved.
@@ -130,6 +134,8 @@ no cross-server write actions. See [management groups versus HA](docs/CLUSTERS.m
 | [Installation](INSTALL.md) | [Host firewall and isolation](docs/SERVER_SECURITY.md) |
 | [Production readiness](docs/PRODUCTION_READINESS.md) | [Investigating vulnerabilities](docs/SECURITY_TRIAGE.md) |
 | [Workstation and server inventory](docs/LOCAL_CLIENT.md) | [SSH MFA and recovery](docs/SSH_ACCESS.md) |
+| [Personal operator enrollment and revocation](docs/PERSONAL_OPERATORS.md) | [Host changes and temporary SSH bans](docs/HOST_GUARD.md) |
+| [Operator notifications and offline previews](docs/OPERATOR_NOTIFICATIONS.md) | [Backup integrity and recovery drills](docs/RECOVERY_SAFETY.md) |
 | [Private central server overview](docs/FLEET_OVERVIEW.md) | [Server groups and HA boundaries](docs/CLUSTERS.md) |
 | [Protected project deployment](docs/PROJECT_DEPLOY.md) | [Authelia and passkeys](docs/AUTHELIA.md) |
 | [Application coverage](docs/APPLICATION_COVERAGE.md) | [Admin access](docs/ADMIN_ACCESS.md) |

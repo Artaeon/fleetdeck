@@ -114,6 +114,12 @@ if cli backup create "$name"; then echo 'Missing bind accepted' >&2; exit 1; fi
 printf 'DATA_PATH=./tmp\n' > "$base/project/.env"
 assert_running
 test "$(find "$base/backups/$name" -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d ' ')" = 1
+# A valid backup cannot target a foreign or currently read-only volume.
+# Reject this before stopping any service, even when the archive hash matches.
+sed 's|custom:/custom$|custom:/custom:ro|' "$base/compose.original" > "$base/project/docker-compose.yml"
+if cli rollback "$name" --backup-id "$id" --no-snapshot; then echo 'Read-only volume accepted' >&2; exit 1; fi
+assert_running
+cp "$base/compose.original" "$base/project/docker-compose.yml"
 # A different valid tar.gz must fail its recorded checksum before stopping apps.
 archive=$(python3 -c 'import json,pathlib,sys;p=pathlib.Path(sys.argv[1]);print(p.parent/next(c["path"] for c in json.loads(p.read_text())["components"] if c["type"]=="volume"))' "$manifest")
 cp "$archive" "$base/original.tar.gz"

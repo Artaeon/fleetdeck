@@ -1,0 +1,29 @@
+[Unit]
+Description=Compare approved host access files, listeners and SSH protection
+After=network-online.target docker.service fail2ban.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+UMask=0077
+StateDirectory=fleetdeck-host-check
+StateDirectoryMode=0700
+Environment=LANG=C
+Environment=LC_ALL=C
+ExecStart=/usr/local/bin/fleetdeck --config /etc/fleetdeck/security.toml security host-check --baseline /etc/fleetdeck/guard/approved.json --state-dir /var/lib/fleetdeck-host-check --server-label server --notify
+TimeoutStartSec=120s
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectHome=read-only
+ProtectSystem=strict
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+MemoryMax=256M
+TasksMax=48
+CPUQuota=50%

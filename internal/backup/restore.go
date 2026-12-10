@@ -21,6 +21,11 @@ type RestoreOptions struct {
 }
 
 func RestoreBackup(backupPath, projectPath string, opts RestoreOptions) error {
+	lock, err := lockArchive(filepath.Dir(backupPath), false)
+	if err != nil {
+		return fmt.Errorf("locking backup for restore: %w", err)
+	}
+	defer lock.Close()
 	manifest, err := ReadManifest(backupPath)
 	if err != nil {
 		return fmt.Errorf("reading manifest: %w", err)
@@ -54,6 +59,48 @@ func RestoreBackup(backupPath, projectPath string, opts RestoreOptions) error {
 		return err
 	}
 	defer destination.Close()
+	var liveVolumes map[string]bool
+	selected := 0
+	seen := map[componentKey]bool{}
+	for _, c := range manifest.Components {
+		if seen[keyOf(c)] {
+			return fmt.Errorf("duplicate restore component")
+		}
+		seen[keyOf(c)] = true
+		if restoreAll || opts.FilesOnly && c.Type == "config" || opts.VolumesOnly && c.Type == "volume" || opts.DBOnly && c.Type == "database" {
+			selected++
+		}
+		if c.Type == "volume" && (restoreAll || opts.VolumesOnly) {
+			// Only write named volumes that the current project actually mounts
+			// writable. Check the destination before any compose down or file copy.
+			if strings.HasPrefix(filepath.Base(c.Path), "namedvol_") {
+				if liveVolumes == nil {
+					config, err := resolveVolumeConfig(projectPath)
+					if err != nil {
+						return fmt.Errorf("cannot verify current restore destinations: %w", err)
+					}
+					liveVolumes = writableNamedVolumes(config)
+				}
+				name := extractNamedVolumeName(c.Name)
+				if !liveVolumes[name] || exec.Command("docker", "volume", "inspect", name).Run() != nil {
+					return fmt.Errorf("expected writable project volume unavailable, leaving project running")
+				}
+			}
+			root := "."
+			if c.RestorePath != "" {
+				root = filepath.Base(c.RestorePath)
+				if err := checkPath(destination, c.RestorePath, true, true); err != nil {
+					return err
+				}
+			}
+			if err := validateBindArchive(filepath.Join(backupPath, c.Path), root); err != nil {
+				return err
+			}
+		}
+	}
+	if selected == 0 {
+		return fmt.Errorf("no selected backup components, leaving project running")
+	}
 	// Preflight every selected configuration target before stopping containers
 	// or writing any file, including targets later in the manifest.
 	if restoreAll || opts.FilesOnly {
@@ -212,25 +259,16 @@ func restoreNamedVolume(archivePath, volumeName string) error {
 	archiveDir := filepath.Dir(archivePath)
 	archiveFile := filepath.Base(archivePath)
 
-	// Extract into a staging dir FIRST so a failed or corrupt archive leaves the
-	// existing volume data untouched. The previous implementation ran
-	// `rm -rf /data/* && tar xzf`, which wiped the volume *before* extracting —
-	// if the extract then failed (corrupt archive, out of space) the volume was
-	// left empty and the data was gone. `set -e` aborts before the destructive
-	// clear on any earlier failure; the clear uses `find -mindepth 1` so it also
-	// removes dotfiles, giving a clean replace rather than a merge.
-	script := "set -e; " +
-		"rm -rf /data/.restore.tmp; mkdir -p /data/.restore.tmp; " +
-		"tar xzf /backup/" + shellQuote(archiveFile) + " -C /data/.restore.tmp; " +
-		"find /data -mindepth 1 -maxdepth 1 -not -name .restore.tmp -exec rm -rf {} +; " +
-		"cp -a /data/.restore.tmp/. /data/; " +
-		"rm -rf /data/.restore.tmp"
-
-	cmd := exec.Command("docker", "run", "--rm",
-		"-v", volumeName+":/data",
-		"-v", archiveDir+":/backup:ro",
-		"alpine",
-		"sh", "-c", script)
+	if !dockerObjectName.MatchString(volumeName) || strings.Contains(archiveDir, ",") {
+		return fmt.Errorf("unsafe volume or backup path")
+	}
+	if err := exec.Command("docker", "volume", "inspect", volumeName).Run(); err != nil {
+		return fmt.Errorf("expected destination volume unavailable")
+	}
+	cmd := exec.Command("docker", "run", "--rm", "--network", "none", "--read-only", "--security-opt=no-new-privileges:true", "--pids-limit=64",
+		"--mount", "type=volume,src="+volumeName+",dst=/data,volume-nocopy",
+		"--mount", "type=bind,src="+archiveDir+",dst=/backup,readonly",
+		"alpine", "sh", "-c", volumeSwap, "restore", "/data", "/backup/"+archiveFile)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("restore: %s: %w", strings.TrimSpace(string(out)), err)
 	}

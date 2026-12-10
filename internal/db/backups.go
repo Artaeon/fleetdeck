@@ -45,9 +45,18 @@ func (db *DB) ListBackupRecords(projectID string, limit int) ([]*BackupRecord, e
 		limit = 50
 	}
 
+	return db.listBackupRecords(projectID, limit)
+}
+
+// AllBackupRecords is used for safety decisions. A paginated UI list can hide a matching ID.
+func (db *DB) AllBackupRecords(projectID string) ([]*BackupRecord, error) {
+	return db.listBackupRecords(projectID, -1)
+}
+
+func (db *DB) listBackupRecords(projectID string, limit int) ([]*BackupRecord, error) {
 	rows, err := db.conn.Query(
 		`SELECT id, project_id, type, trigger_name, path, size_bytes, created_at
-		 FROM backups WHERE project_id = ? ORDER BY created_at DESC LIMIT ?`,
+		 FROM backups WHERE project_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?`,
 		projectID, limit,
 	)
 	if err != nil {
@@ -128,4 +137,23 @@ func (db *DB) GetExpiredBackups(projectID string, beforeDate time.Time) ([]*Back
 func (db *DB) DeleteBackupsForProject(projectID string) error {
 	_, err := db.conn.Exec(`DELETE FROM backups WHERE project_id = ?`, projectID)
 	return err
+}
+
+// RetireBackup checks both identities again in the same statement that removes
+// the old catalog entry. A concurrent change must preserve the files.
+func (db *DB) RetireBackup(old, keep *BackupRecord) error {
+	r, err := db.conn.Exec(`DELETE FROM backups WHERE id=? AND project_id=? AND type=? AND path=?
+ AND EXISTS (SELECT 1 FROM backups WHERE id=? AND project_id=? AND type=? AND path=? AND id<>?)`,
+		old.ID, old.ProjectID, old.Type, old.Path, keep.ID, old.ProjectID, old.Type, keep.Path, old.ID)
+	if err != nil {
+		return err
+	}
+	n, err := r.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return fmt.Errorf("backup inventory changed during removal")
+	}
+	return nil
 }

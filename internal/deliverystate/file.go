@@ -7,6 +7,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
+	"syscall"
 
 	"golang.org/x/sys/unix"
 )
@@ -31,7 +33,56 @@ func Read(path string, dst any, limit int64) error {
 }
 
 // ReadBytes applies the same privacy and size checks to detached evidence.
-func ReadBytes(path string, limit int64) ([]byte, error) {
+func ReadBytes(path string, limit int64) ([]byte, error) { return readFile(path, limit, false) }
+
+func owned(i os.FileInfo) bool {
+	stat, ok := i.Sys().(*syscall.Stat_t)
+	return ok && (stat.Uid == uint32(os.Geteuid()) || stat.Uid == 0)
+}
+
+// A private leaf is insufficient if another account can replace an
+// ancestor. Allow the system sticky temporary directory only when each
+// descendant is itself trusted. Resolve the two macOS system aliases first.
+func OwnedDir(path string) bool {
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
+		return false
+	}
+	if runtime.GOOS == "darwin" {
+		for _, alias := range []string{"/var", "/tmp"} {
+			if len(path) > len(alias) && path[:len(alias)+1] == alias+"/" {
+				if link, err := os.Readlink(alias); err == nil && (link == "private"+alias || link == "/private"+alias) {
+					path = "/private" + path
+				}
+			}
+		}
+	}
+	for dir := path; ; dir = filepath.Dir(dir) {
+		i, err := os.Lstat(dir)
+		if err != nil || !i.IsDir() || !owned(i) {
+			return false
+		}
+		if dir == path && i.Mode().Perm()&0077 != 0 {
+			return false
+		}
+		if i.Mode().Perm()&0022 != 0 && i.Mode()&os.ModeSticky == 0 {
+			return false
+		}
+		if dir == "/" {
+			return true
+		}
+	}
+}
+
+// ReadOwned also checks trust in the owner of the file and its containing
+// directory. Use it when private input can grant access or suppress an alarm.
+func ReadOwned(path string, limit int64) ([]byte, error) {
+	if !OwnedDir(filepath.Dir(path)) {
+		return nil, errors.New("untrusted private directory")
+	}
+	return readFile(path, limit, true)
+}
+
+func readFile(path string, limit int64, checkOwner bool) ([]byte, error) {
 	if err := PrivateDir(path); err != nil {
 		return nil, err
 	}
@@ -41,7 +92,7 @@ func ReadBytes(path string, limit int64) ([]byte, error) {
 	}
 	defer f.Close()
 	i, err := f.Stat()
-	if err != nil || !i.Mode().IsRegular() || i.Mode().Perm()&0077 != 0 || i.Size() > limit {
+	if err != nil || (checkOwner && !owned(i)) || !i.Mode().IsRegular() || i.Mode().Perm()&0077 != 0 || i.Size() > limit {
 		return nil, errors.New("invalid delivery state permissions or size")
 	}
 	b, err := io.ReadAll(io.LimitReader(f, limit+1))

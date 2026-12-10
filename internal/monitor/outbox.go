@@ -195,6 +195,8 @@ func (am *AlertManager) saveOutbox() error {
 // Acceptance followed by a crash before checkpointing can cause a duplicate:
 // transport delivery is at-least-once, never an exactly-once promise.
 func (am *AlertManager) RetryPending(now time.Time) error {
+	am.deliveryMu.Lock()
+	defer am.deliveryMu.Unlock()
 	if am.outbox == nil {
 		return nil
 	}

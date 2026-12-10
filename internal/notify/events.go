@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -15,6 +14,8 @@ import (
 )
 
 type JournalEntry struct {
+	Boot       string `json:"_BOOT_ID"`
+	PID        string `json:"_PID"`
 	Cursor     string `json:"__CURSOR"`
 	Realtime   string `json:"__REALTIME_TIMESTAMP"`
 	UID        string `json:"_UID"`
@@ -31,8 +32,8 @@ func Classify(entry JournalEntry) string {
 		return ""
 	}
 	switch entry.Identifier {
-	case "sshd", "sshd-session":
-		if strings.HasPrefix(entry.Message, "Accepted ") {
+	case "sshd", "sshd-session", "sshd-auth":
+		if _, _, _, _, ok := finalLogin(entry.Message); ok {
 			return "ssh.login.accepted"
 		}
 		for _, prefix := range []string{"Failed ", "Invalid user ", "error: PAM: Authentication failure", "maximum authentication attempts exceeded"} {
@@ -56,13 +57,33 @@ func Classify(entry JournalEntry) string {
 }
 
 func Summarize(entries []JournalEntry, label string) *monitor.Alert {
+	return summarize(entries, label, "en", map[string]int64{})
+}
+
+func summarize(entries []JournalEntry, label, lang string, partial map[string]int64) *monitor.Alert {
+	return summarizeWithPolicy(entries, label, lang, partial, nil)
+}
+func summarizeWithPolicy(entries []JournalEntry, label, lang string, partial map[string]int64, policy *AccessPolicy) *monitor.Alert {
+	classification := policy
+	if classification == nil {
+		classification = &AccessPolicy{Language: lang, Timezone: "UTC", location: time.UTC}
+	}
+	roles := map[string]int{}
+
+	methods := map[string]int{}
 	counts := map[string]int{}
 	var first, last time.Time
 	var lastCursor string
 	now := time.Now().UTC()
 	for _, entry := range entries {
+		if method := sshMethod(entry, partial); method != "" {
+			methods[method]++
+		}
 		if kind := Classify(entry); kind != "" {
 			counts[kind]++
+			if kind == "ssh.login.accepted" {
+				roles[classification.role(entry)]++
+			}
 			lastCursor = entry.Cursor
 			if us, err := strconv.ParseInt(entry.Realtime, 10, 64); err == nil && us > 0 {
 				at := time.UnixMicro(us).UTC()
@@ -80,46 +101,8 @@ func Summarize(entries []JournalEntry, label string) *monitor.Alert {
 	if len(counts) == 0 {
 		return nil
 	}
-	keys := make([]string, 0, len(counts))
-	level := "info"
-	for key := range counts {
-		keys = append(keys, key)
-		if strings.HasSuffix(key, ".failed") || strings.HasSuffix(key, ".rejected") {
-			level = "warning"
-		}
-	}
-	sort.Strings(keys)
-	var text strings.Builder
-	text.WriteString("Host events since the previous delivered batch:\n")
-	for _, key := range keys {
-		fmt.Fprintf(&text, "%s: %d\n", key, counts[key])
-	}
-	if !first.IsZero() {
-		fmt.Fprintf(&text, "Observed %s", first.Format(time.RFC3339))
-		if !last.Equal(first) {
-			fmt.Fprintf(&text, " – %s", last.Format(time.RFC3339))
-		}
-		text.WriteString("\n")
-	}
-	title := "Server activity"
-	switch {
-	case counts["fleetdeck.backup.restore.failed"] > 0:
-		level = "critical"
-		title = "Restore failed"
-		text.WriteString("Verify the last successful isolated restore and investigate the failed recovery.")
-	case counts["fleetdeck.backup.create.failed"] > 0:
-		title = "Backup failed"
-		text.WriteString("Check the last completed backup and the next scheduled retry.")
-	case counts["ssh.login.accepted"] > 0:
-		title = "SSH access accepted"
-		text.WriteString("Match the login time with planned access. Check the private SSH journal if unrecognized.")
-	case counts["ssh.authentication.rejected"] > 0:
-		title = "SSH authentication rejected"
-		text.WriteString("Check for repeated attempts in the private SSH journal.")
-	default:
-		text.WriteString("Review the private host audit for affected operations.")
-	}
-	a := &monitor.Alert{Level: level, Title: title, Message: text.String(), Target: label, Timestamp: now}
+	title, level, message := operatorMessage(classification, counts, roles, methods, first, last)
+	a := &monitor.Alert{Language: classification.Language, Level: level, Title: title, Message: message, Target: label, Timestamp: now}
 	if lastCursor != "" {
 		sum := sha256.Sum256([]byte(label + "/" + lastCursor))
 		a.Incident = fmt.Sprintf("FD-%x", sum[:6])

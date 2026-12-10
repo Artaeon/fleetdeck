@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-const sessionLifetime = 8 * time.Hour
+const sessionLifetime = 30 * time.Minute
 const maxSessions = 1024
 
 // Sessions are independent of the API credential, expire on the server, and

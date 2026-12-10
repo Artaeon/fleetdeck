@@ -55,17 +55,27 @@ func (r *Rclone) Push(ctx context.Context, localPath, backupID string) (string, 
 	// --checksum keeps the transfer honest even if mtimes differ between
 	// local fs and remote; --transfers=4 balances speed vs VPS bandwidth.
 	cmd := exec.CommandContext(ctx, r.Binary, "copy",
-		"--checksum",
+		"--checksum", "--immutable",
 		"--transfers=4",
 		"--stats=0",
 		localPath, dest,
 	)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
-		return "", fmt.Errorf("rclone copy %s -> %s: %w (%s)", localPath, dest, err, strings.TrimSpace(stderr.String()))
+		return "", fmt.Errorf("rclone copy failed for backup %s: %w", backupID, err)
+	}
+	if err := r.Check(ctx, localPath, backupID); err != nil {
+		return "", err
 	}
 	return dest, nil
+}
+
+// Check reads the remote bytes even on transports without common hashes.
+func (r *Rclone) Check(ctx context.Context, localPath, backupID string) error {
+	check := exec.CommandContext(ctx, r.Binary, "check", "--download", "--checkers=2", "--stats=0", localPath, r.remotePath(backupID))
+	if err := check.Run(); err != nil {
+		return fmt.Errorf("off-host readback failed for backup %s: %w", backupID, err)
+	}
+	return nil
 }
 
 // List implements Driver by running `rclone lsjson` against the configured
@@ -127,4 +137,3 @@ func (r *Rclone) Delete(ctx context.Context, backupID string) error {
 	}
 	return nil
 }
-

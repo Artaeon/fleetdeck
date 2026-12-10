@@ -50,25 +50,21 @@ var backupCreateCmd = &cobra.Command{
 			return fmt.Errorf("creating backup: %w", err)
 		}
 
-		// Enforce retention
-		backup.EnforceRetention(cfg, d, p.ID)
-
 		audit.Log("backup.create", p.Name, fmt.Sprintf("id=%s type=%s", record.ID[:12], backupType), true)
 		fmt.Println()
 		ui.Success("Backup created: %s", record.ID[:12])
 		ui.Info("Size: %s", backup.FormatSize(record.SizeBytes))
 		ui.Info("Path: %s", record.Path)
 
-		// Auto-push to off-server storage if the operator opted in via
-		// [backup.remote] auto_push = true. We run this synchronously and
-		// report failures as warnings rather than hard errors — the local
-		// backup succeeded, which is still useful.
+		// Keep older copies when an explicitly required upload fails.
 		if cfg.Backup.Remote.AutoPush {
 			if err := autoPushBackup(cmd.Context(), p.Name, record); err != nil {
-				ui.Warn("Auto-push failed: %v", err)
-				ui.Warn("Run 'fleetdeck backup push %s %s' to retry.", p.Name, record.ID[:12])
-				audit.Log("backup.push.auto", p.Name, err.Error(), false)
+				audit.Log("backup.push.auto", p.Name, "off-host transfer failed", false)
+				return fmt.Errorf("local backup kept, off-host upload failed, older copies retained: %w", err)
 			}
+		}
+		if err := backup.EnforceRetention(cfg, d, p.ID); err != nil {
+			return fmt.Errorf("backup saved, retention stopped: %w", err)
 		}
 		return nil
 	},
@@ -80,7 +76,7 @@ var backupCreateCmd = &cobra.Command{
 func autoPushBackup(ctx context.Context, projectName string, record *db.BackupRecord) error {
 	driver, err := remote.Open(cfg.Backup.Remote)
 	if errors.Is(err, remote.ErrNoDriver) {
-		return nil
+		return fmt.Errorf("automatic upload enabled without a storage driver")
 	}
 	if err != nil {
 		return err
@@ -159,28 +155,16 @@ so you can always go back.`,
 
 		backupID := args[1]
 
-		// Find the backup — try prefix match
-		backups, err := d.ListBackupRecords(p.ID, 0)
+		record, err := backup.ResolveRecord(d, p.ID, backupID)
 		if err != nil {
 			return err
 		}
-		var found *backup.Manifest
-		var foundPath string
-		for _, b := range backups {
-			if strings.HasPrefix(b.ID, backupID) {
-				m, err := backup.ReadManifest(b.Path)
-				if err != nil {
-					continue
-				}
-				found = m
-				foundPath = b.Path
-				break
-			}
+		backupID = record.ID
+		found, err := backup.ManagedManifest(cfg, p, record)
+		if err != nil {
+			return err
 		}
-		if found == nil {
-			return fmt.Errorf("backup %q not found for project %s", backupID, p.Name)
-		}
-
+		foundPath := record.Path
 		force, _ := cmd.Flags().GetBool("force")
 		if !force {
 			fmt.Printf("Restore %s from backup %s (%s)? [y/N] ", ui.Bold(p.Name), backupID[:minInt(12, len(backupID))], found.CreatedAt)
@@ -240,41 +224,27 @@ var backupDeleteCmd = &cobra.Command{
 		backupID := args[1]
 		force, _ := cmd.Flags().GetBool("force")
 
-		// Find backup by prefix
-		backups, err := d.ListBackupRecords(p.ID, 0)
+		b, err := backup.ResolveRecord(d, p.ID, backupID)
 		if err != nil {
 			return err
 		}
-
-		for _, b := range backups {
-			if !strings.HasPrefix(b.ID, backupID) {
-				continue
+		if !force {
+			fmt.Printf("Delete backup %s (%s, %s)? [y/N] ",
+				b.ID[:minInt(12, len(b.ID))], b.Type, b.CreatedAt.Format("2006-01-02 15:04"))
+			reader := bufio.NewReader(os.Stdin)
+			answer, _ := reader.ReadString('\n')
+			if strings.TrimSpace(strings.ToLower(answer)) != "y" {
+				ui.Info("Aborted")
+				return nil
 			}
-
-			if !force {
-				fmt.Printf("Delete backup %s (%s, %s)? [y/N] ",
-					b.ID[:minInt(12, len(b.ID))], b.Type, b.CreatedAt.Format("2006-01-02 15:04"))
-				reader := bufio.NewReader(os.Stdin)
-				answer, _ := reader.ReadString('\n')
-				if strings.TrimSpace(strings.ToLower(answer)) != "y" {
-					ui.Info("Aborted")
-					return nil
-				}
-			}
-
-			if err := os.RemoveAll(b.Path); err != nil {
-				ui.Warn("Could not remove backup files: %v", err)
-			}
-			if err := d.DeleteBackupRecord(b.ID); err != nil {
-				return err
-			}
-
-			audit.Log("backup.delete", p.Name, fmt.Sprintf("id=%s", b.ID[:minInt(12, len(b.ID))]), true)
-			ui.Success("Backup %s deleted", b.ID[:minInt(12, len(b.ID))])
-			return nil
 		}
 
-		return fmt.Errorf("backup %q not found for project %s", backupID, p.Name)
+		if err := backup.Remove(cfg, d, p.ID, b.ID); err != nil {
+			return err
+		}
+		audit.Log("backup.delete", p.Name, fmt.Sprintf("id=%s", b.ID[:minInt(12, len(b.ID))]), true)
+		ui.Success("Backup %s deleted", b.ID[:minInt(12, len(b.ID))])
+		return nil
 	},
 }
 
@@ -291,6 +261,10 @@ Use 'fleetdeck backup audit --max-age 48h --quiet' in a monitor.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		maxAge, _ := cmd.Flags().GetDuration("max-age")
 		quiet, _ := cmd.Flags().GetBool("quiet")
+		verify, _ := cmd.Flags().GetBool("verify")
+		if maxAge <= 0 {
+			return fmt.Errorf("max-age must be positive")
+		}
 
 		d := openDB()
 		projects, err := d.ListProjects()
@@ -324,9 +298,19 @@ Use 'fleetdeck backup audit --max-age 48h --quiet' in a monitor.`,
 			last := backups[0]
 			age := now.Sub(last.CreatedAt)
 			status := "ok"
-			if age > maxAge {
+			if age < -30*time.Second {
+				status = "CLOCK ERROR"
+				stale++
+			} else if age > maxAge {
 				status = "STALE"
 				stale++
+			} else if verify {
+				if _, err := backup.VerifyManaged(cfg, p, last); err != nil {
+					status = "UNVERIFIED"
+					stale++
+				} else {
+					status = "INTEGRITY CHECKED"
+				}
 			}
 			rows = append(rows, []string{
 				p.Name,
@@ -343,7 +327,7 @@ Use 'fleetdeck backup audit --max-age 48h --quiet' in a monitor.`,
 
 		if stale > 0 {
 			if !quiet {
-				ui.Error("%d project(s) have stale or missing backups (threshold: %s)",
+				ui.Error("%d project(s) have missing, stale or invalid backups (threshold: %s)",
 					stale, maxAge)
 			}
 			// Non-zero exit so cron/uptime monitors can fire an alert
@@ -397,28 +381,16 @@ Requires the 'rclone' binary on PATH and a remote pre-configured via
 		}
 
 		record := backups[0] // default: most recent
-		recordPath := backups[0].Path
 		if len(args) == 2 {
-			found := false
-			for _, b := range backups {
-				if strings.HasPrefix(b.ID, args[1]) {
-					record = b
-					recordPath = b.Path
-					found = true
-					break
-				}
-			}
-			if !found {
-				return fmt.Errorf("backup %q not found for project %s", args[1], p.Name)
+			record, err = backup.ResolveRecord(d, p.ID, args[1])
+			if err != nil {
+				return err
 			}
 		}
-		// ReadManifest validates the manifest on disk before we start
-		// shipping bytes across the network — fail fast on a corrupt local
-		// backup rather than uploading garbage.
-		if _, err := backup.ReadManifest(recordPath); err != nil {
-			return fmt.Errorf("reading manifest for backup %s: %w", record.ID[:minInt(12, len(record.ID))], err)
+		if _, err := backup.VerifyManaged(cfg, p, record); err != nil {
+			return fmt.Errorf("backup failed verification: %w", err)
 		}
-
+		recordPath := record.Path
 		timeout, _ := cmd.Flags().GetDuration("timeout")
 		ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
 		defer cancel()
@@ -472,6 +444,7 @@ func init() {
 	backupPushCmd.Flags().Duration("timeout", 30*time.Minute, "Upload timeout (large backups over slow links may need longer)")
 
 	backupAuditCmd.Flags().Duration("max-age", 48*time.Hour, "Maximum acceptable age for the most recent backup")
+	backupAuditCmd.Flags().Bool("verify", false, "Re-read local components and verify checksums, archive structure and project identity")
 	backupAuditCmd.Flags().Bool("quiet", false, "Suppress output; only set exit code")
 
 	backupCmd.AddCommand(backupCreateCmd)

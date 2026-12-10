@@ -115,3 +115,7 @@ unrestricted administrator as a convenience bypass.
 References: [OpenSSH AuthenticationMethods](https://man.openbsd.org/sshd_config#AuthenticationMethods),
 [PAM module](https://github.com/google/google-authenticator-libpam),
 [NIST out-of-band authentication](https://pages.nist.gov/800-63-4/sp800-63b.html#out-of-band).
+
+## Additional administrators
+
+Use [personal operators](PERSONAL_OPERATORS.md) for per-host enrollment, separate sudo credentials, effective SSH checks and withdrawal. See [host changes](HOST_GUARD.md) for monitored policy files and temporary bans.
