@@ -122,6 +122,11 @@ jobs:
         run: go test -v -tags=integration -run TestIntegration ./internal/deploy/... ./internal/edge/...
         env:
           FLEETDECK_INTEGRATION: "true"
+      - name: Exercise personal operator policy and temporary bans without firewall changes
+        run: |
+          sudo apt-get install -y -qq fail2ban openssh-server
+          go build -o /tmp/fleetdeck-host-controls .
+          sudo env FLEETDECK_BINARY=/tmp/fleetdeck-host-controls bash tests/integration/host-controls.sh
       - name: Verify container namespace policy and timed rollback
         run: |
           CGO_ENABLED=0 go build -tags=integration -o /tmp/fleetdeck-transport-fixture tests/integration/transport_fixture.go

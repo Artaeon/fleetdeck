@@ -259,7 +259,9 @@ func deployLocal(cmd *cobra.Command, dir, name, domain string, prof *profiles.Pr
 	defer lock.Release()
 
 	// Pre-deploy snapshot to protect against failed deployments
-	autoSnapshot(name, "deploy")
+	if err := autoSnapshot(name, "deploy"); err != nil {
+		ui.Warn("%v", err)
+	}
 
 	// Step 3: Deploy
 	ui.Step(3, 5, "Deploying with %s strategy...", strategyName)

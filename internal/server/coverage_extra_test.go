@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fleetdeck/fleetdeck/internal/backup"
 	"github.com/fleetdeck/fleetdeck/internal/config"
 	"github.com/fleetdeck/fleetdeck/internal/db"
 	"golang.org/x/time/rate"
@@ -519,7 +520,7 @@ func TestCreateProjectInvalidName(t *testing.T) {
 // handleDeleteProject tests - directory removal
 // ---------------------------------------------------------------------------
 
-func TestHandleDeleteProjectRemovesDirectory(t *testing.T) {
+func TestHandleDeleteProjectPreservesDirectory(t *testing.T) {
 	srv, database := setupTestServer(t)
 
 	dir := t.TempDir()
@@ -545,9 +546,9 @@ func TestHandleDeleteProjectRemovesDirectory(t *testing.T) {
 		t.Errorf("expected 200, got %d", w.Code)
 	}
 
-	// Directory should be removed.
-	if _, err := os.Stat(dir); !os.IsNotExist(err) {
-		t.Error("project directory should be removed when keep-data is not set")
+	// Project files remain on disk.
+	if _, err := os.Stat(markerPath); err != nil {
+		t.Error("project files lost on unregister")
 	}
 }
 
@@ -999,19 +1000,20 @@ func TestHandleDeleteBackupSuccess(t *testing.T) {
 	}
 	database.CreateProject(p)
 
-	backupDir := filepath.Join(dir, "backup-data")
-	os.MkdirAll(backupDir, 0755)
-	os.WriteFile(filepath.Join(backupDir, "data.tar"), []byte("data"), 0644)
-
-	b := &db.BackupRecord{
-		ProjectID: p.ID,
-		Type:      "manual",
-		Trigger:   "api",
-		Path:      backupDir,
-		SizeBytes: 4,
+	srv.cfg.Backup.BasePath = t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "docker-compose.yml"), []byte("services: {}"), 0600); err != nil {
+		t.Fatal(err)
 	}
-	database.CreateBackupRecord(b)
-
+	makeCopy := func() *db.BackupRecord {
+		b, err := backup.CreateBackup(srv.cfg, database, p, "manual", "api", backup.Options{SkipDB: true, SkipVolumes: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	b := makeCopy()
+	backupDir := b.Path
+	makeCopy()
 	req := httptest.NewRequest("DELETE", "https://fleet.example.com/api/projects/delbk-ok/backup/"+b.ID, nil)
 	w := httptest.NewRecorder()
 	srv.server.Handler.ServeHTTP(w, req)

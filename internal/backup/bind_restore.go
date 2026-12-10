@@ -47,7 +47,12 @@ func restoreProjectBindMount(archive, projectPath, relative string) error {
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(stage)
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.RemoveAll(stage)
+		}
+	}()
 	if err := restoreBindMount(archive, stage); err != nil {
 		return err
 	}
@@ -74,10 +79,9 @@ func restoreProjectBindMount(archive, projectPath, relative string) error {
 	if err := os.Rename(prepared, target); err != nil {
 		if hadPrevious {
 			if rollbackErr := os.Rename(previous, target); rollbackErr != nil {
-				// Keep the recovery directory if both renames failed.
-				preserved := stage + "-recovery"
-				_ = os.Rename(stage, preserved)
-				return fmt.Errorf("activating restored bind: %v; restoring original: %v; recovery at %s", err, rollbackErr, preserved)
+				// A further rename may also fail. Leave the only intact copy in place.
+				cleanup = false
+				return fmt.Errorf("activating restored bind: %w, rollback failed: %v, original preserved at %s", err, rollbackErr, previous)
 			}
 		}
 		return err
@@ -107,16 +111,19 @@ func validateBindArchive(path, root string) error {
 			return err
 		}
 		name := filepath.Clean(header.Name)
-		if filepath.IsAbs(name) || (name != root && !strings.HasPrefix(name, root+"/")) || strings.Contains(header.Name, "\\") {
-			return fmt.Errorf("archive entry escapes bind directory")
+		if root == "." && (name == ".fleetdeck-restore" || strings.HasPrefix(name, ".fleetdeck-restore/")) {
+			return fmt.Errorf("reserved volume recovery path")
+		}
+		if !filepath.IsLocal(name) || strings.Contains("/"+header.Name+"/", "/../") || (root != "." && name != root && !strings.HasPrefix(name, root+"/")) || strings.Contains(header.Name, "\\") {
+			return fmt.Errorf("archive entry escapes its directory")
 		}
 		if header.Typeflag != tar.TypeDir && header.Typeflag != tar.TypeReg && header.Typeflag != tar.TypeRegA {
-			return fmt.Errorf("bind archive contains unsupported link or special file")
+			return fmt.Errorf("archive contains unsupported link or special file")
 		}
 		count++
 	}
 	if count == 0 {
-		return fmt.Errorf("empty bind archive")
+		return fmt.Errorf("empty volume archive")
 	}
 	return nil
 }

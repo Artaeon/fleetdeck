@@ -24,10 +24,11 @@ type pendingBatch struct {
 	Destinations monitor.Destinations `json:"destinations"`
 }
 type relayState struct {
-	Version int           `json:"version,omitempty"`
-	Since   string        `json:"since"`
-	Cursor  string        `json:"cursor"`
-	Pending *pendingBatch `json:"pending,omitempty"`
+	Partial map[string]int64 `json:"partial_key_proofs,omitempty"`
+	Version int              `json:"version,omitempty"`
+	Since   string           `json:"since"`
+	Cursor  string           `json:"cursor"`
+	Pending *pendingBatch    `json:"pending,omitempty"`
 }
 
 func saveState(path string, state *relayState) error {
@@ -38,6 +39,9 @@ func readState(path string) (relayState, error) {
 	var s relayState
 	if err := deliverystate.Read(path, &s, 65536); err != nil {
 		return s, err
+	}
+	if len(s.Partial) > 256 {
+		return s, errors.New("too many SSH session records")
 	}
 	if s.Since == "" || (s.Version != 0 && s.Version != 2) {
 		return s, errors.New("invalid relay state")
@@ -112,7 +116,7 @@ func deliver(path string, state *relayState, providers []monitor.AlertProvider) 
 func readJournal(ctx context.Context, state *relayState) ([]JournalEntry, error) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	args := []string{"--no-pager", "--no-tail", "--output=json", "--output-fields=__CURSOR,__REALTIME_TIMESTAMP,_UID,SYSLOG_IDENTIFIER,MESSAGE", "_UID=0", "SYSLOG_IDENTIFIER=sshd", "SYSLOG_IDENTIFIER=sshd-session", "SYSLOG_IDENTIFIER=fleetdeck-audit"}
+	args := []string{"--no-pager", "--no-tail", "--output=json", "--output-fields=__CURSOR,__REALTIME_TIMESTAMP,_UID,_BOOT_ID,_PID,SYSLOG_IDENTIFIER,MESSAGE", "_UID=0", "SYSLOG_IDENTIFIER=sshd", "SYSLOG_IDENTIFIER=sshd-session", "SYSLOG_IDENTIFIER=sshd-auth", "SYSLOG_IDENTIFIER=fleetdeck-audit"}
 	if state.Cursor != "" {
 		args = append(args, "--after-cursor="+state.Cursor)
 	} else {
@@ -159,6 +163,23 @@ func readJournal(ctx context.Context, state *relayState) ([]JournalEntry, error)
 // sending. A process crash in between may duplicate a message (at-least-once).
 // Host authentication never waits for or depends on this notification service.
 func Watch(ctx context.Context, path, label string, interval time.Duration, providers []monitor.AlertProvider) error {
+	return WatchLanguage(ctx, path, label, interval, providers, "en")
+}
+
+func WatchLanguage(ctx context.Context, path, label string, interval time.Duration, providers []monitor.AlertProvider, lang string) error {
+	var policy *AccessPolicy
+	if path := os.Getenv("FLEETDECK_ALERT_POLICY"); path != "" {
+		var err error
+		policy, err = LoadAccessPolicy(path)
+		if err != nil {
+			return err
+		}
+		lang = policy.Language
+	}
+
+	if lang != "en" && lang != "de" {
+		return errors.New("invalid alert language")
+	}
 	if !filepath.IsAbs(path) || len(providers) == 0 {
 		return errors.New("absolute private state path and notification providers required")
 	}
@@ -186,6 +207,9 @@ func Watch(ctx context.Context, path, label string, interval time.Duration, prov
 	} else if err != nil {
 		return err
 	}
+	if state.Partial == nil {
+		state.Partial = map[string]int64{}
+	}
 	if state.Pending == nil {
 		state.Version = 2
 	}
@@ -202,7 +226,7 @@ func Watch(ctx context.Context, path, label string, interval time.Duration, prov
 		}
 		if len(entries) > 0 {
 			cursor := entries[len(entries)-1].Cursor
-			if alert := Summarize(entries, label); alert != nil {
+			if alert := summarizeWithPolicy(entries, label, lang, state.Partial, policy); alert != nil {
 				state.Pending = &pendingBatch{Cursor: cursor, Alert: *alert, Destinations: destinations}
 			} else {
 				state.Cursor = cursor

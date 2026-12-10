@@ -1,0 +1,166 @@
+package notify
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+)
+
+// Write only fixed labels, counts and trusted timestamps. Journal text, account names, addresses,
+// fingerprints and free-form audit details never enter a notification.
+func operatorMessage(p *AccessPolicy, counts, roles, methods map[string]int, first, last time.Time) (string, string, string) {
+	de := p.Language == "de"
+	tr := func(en, deText string) string {
+		if de {
+			return deText
+		}
+		return en
+	}
+	level := "info"
+	title := tr("Server activity", "Aktivität auf dem Server")
+	next := tr("See the private FleetDeck log for details.", "Details stehen im privaten FleetDeck-Protokoll.")
+	failed := 0
+	for k, n := range counts {
+		if strings.HasSuffix(k, ".failed") {
+			failed += n
+		}
+	}
+	unknown := roles["unassigned"] + roles["unknown"]
+	denied := counts["ssh.authentication.rejected"]
+	switch {
+	case roles["root"] > 0:
+		level = "critical"
+		title = tr("Direct root SSH login", "Direkte SSH-Anmeldung als root")
+		next = tr("Verify the session from an independent console. If unexpected, preserve logs and revoke compromised access.", "Sitzung über eine unabhängige Konsole prüfen. Bei unbekanntem Zugriff Protokolle sichern und betroffene Zugänge sperren.")
+	case counts["fleetdeck.backup.restore.failed"] > 0:
+		level = "critical"
+		title = tr("Restore failed", "Wiederherstellung fehlgeschlagen")
+		next = tr("Check the last tested restore before relying on this backup.", "Vor dem Einsatz dieser Sicherung die letzte geprüfte Wiederherstellung kontrollieren.")
+	case counts["fleetdeck.backup.create.failed"] > 0:
+		level = "warning"
+		title = tr("A backup failed", "Sicherung fehlgeschlagen")
+		next = tr("Check the last successful backup and the next retry.", "Letzte erfolgreiche Sicherung und nächsten Wiederholungsversuch prüfen.")
+	case roles["password"] > 0:
+		level = "warning"
+		title = tr("SSH password login accepted", "SSH-Anmeldung mit Passwort")
+		next = tr("Verify the account and its effective authentication rules now.", "Konto und wirksame SSH-Regeln jetzt prüfen.")
+	case roles["changed"] > 0:
+		level = "warning"
+		title = tr("Known service key from a different source", "Bekannter Dienstschlüssel von anderer Quelle")
+		next = tr("Verify the source independently before changing the profile.", "Die Herkunft unabhängig prüfen, bevor das Zugangsprofil geändert wird.")
+	case unknown > 0:
+		level = "warning"
+		title = tr("SSH login needs identification", "SSH-Anmeldung zuordnen")
+		next = tr("Check the time against planned work and review the account and key in the private SSH log.", "Zeitpunkt mit geplanter Arbeit abgleichen. Konto und Schlüssel im privaten SSH-Protokoll prüfen.")
+	case counts["fleetdeck.operator.denied.failed"]+counts["fleetdeck.auth.login.failed"] > 0:
+		level = "warning"
+		title = tr("Dashboard access denied", "Zugriff auf das Portal abgewiesen")
+		next = tr("Review recent sign-ins and the private device assignments. Revoke a lost device immediately.", "Letzte Anmeldungen und die private Gerätezuordnung prüfen. Ein verlorenes Gerät sofort sperren.")
+	case failed > 0:
+		level = "warning"
+		title = tr("A server operation failed", "Serveraktion fehlgeschlagen")
+	case roles["interactive"] > 0 && methods["pam"] > 0:
+		level = "warning"
+		title = tr("Interactive SSH login needs verification", "Interaktive SSH-Anmeldung prüfen")
+		next = tr("The log confirms the interactive step. Verify the login time and required factors privately.", "Die interaktive Anmeldung war erfolgreich. Den ersten Faktor kann das Protokoll nicht belegen. Zeitpunkt und vorgeschriebene Anmeldeschritte privat prüfen.")
+	case denied > 0:
+		level = "warning"
+		title = tr("SSH attempts rejected", "SSH-Versuche abgewiesen")
+		next = tr("Check recurring sources and the SSH protection in the private log.", "Bei Wiederholungen die Quellen und den SSH-Schutz im privaten Protokoll prüfen.")
+	case roles["interactive"] > 0:
+		title = tr("Interactive SSH login accepted", "Interaktive SSH-Anmeldung bestätigt")
+		next = tr("Check whether an operator planned this login.", "Mit dem vorgesehenen Administratorzugriff abgleichen.")
+	case counts["fleetdeck.auth.login.succeeded"] > 0:
+		title = tr("Dashboard sign-in accepted", "Anmeldung am Portal erfolgreich")
+		next = tr("Check the time against planned access. If unexpected, revoke the session and review recent changes.", "Uhrzeit mit geplanten Zugriffen abgleichen. Bei unbekannter Anmeldung die Sitzung sperren und letzte Änderungen prüfen.")
+	case roles["monitoring"] > 0 && roles["backup"] == 0:
+		title = tr("Monitoring tunnel connected", "Überwachung verbunden")
+		next = tr("Account, key and source match the configured monitoring profile. This is expected when a tunnel reconnects.", "Konto, Schlüssel und Herkunft passen zum hinterlegten Überwachungszugang. Beim Wiederverbinden des Tunnels ist das zu erwarten.")
+	case roles["backup"] > 0 && roles["monitoring"] == 0:
+		title = tr("Backup connection established", "Sicherungszugang verbunden")
+		next = tr("Account, key and source match the backup profile. The backup job reports its own outcome.", "Konto, Schlüssel und Herkunft passen zum Sicherungszugang. Ob die Sicherung gelungen ist, meldet der Sicherungsauftrag separat.")
+	case counts["fleetdeck.backup.restore.succeeded"] > 0:
+		title = tr("Restore completed", "Wiederherstellung abgeschlossen")
+	case counts["fleetdeck.backup.create.succeeded"] > 0:
+		title = tr("Backup completed", "Sicherung abgeschlossen")
+	}
+	if counts["ssh.login.accepted"] > 0 && denied > 0 {
+		if level == "info" {
+			level = "warning"
+		}
+		if roles["root"] == 0 && level != "critical" && failed == 0 {
+			title = tr("Successful and rejected SSH access", "SSH-Zugriffe zugelassen und abgewiesen")
+		}
+		next += tr(" Check successful sessions separately. The rejected events may be unrelated.", " Erfolgreiche Sitzungen separat prüfen. Die abgewiesenen Versuche können unabhängig davon sein.")
+	}
+	if roles["changed"]+roles["password"]+unknown > 0 {
+		next += tr(" If unrecognized, use independent console access to preserve evidence and contain the affected account.", " Falls unbekannt, über die unabhängige Serverkonsole Belege sichern und das betroffene Konto absichern.")
+	}
+	if counts["fleetdeck.backup.restore.failed"] > 0 && roles["root"] > 0 {
+		next += tr(" Also check the failed restore.", " Auch die fehlgeschlagene Wiederherstellung prüfen.")
+	}
+	var lines []string
+	if !first.IsZero() {
+		stamp := func(t time.Time) string {
+			if de {
+				return t.In(p.location).Format("02.01.2006 15:04:05 MST")
+			}
+			return t.In(p.location).Format("2006-01-02 15:04:05 MST")
+		}
+		observed := stamp(first)
+		if !last.Equal(first) {
+			observed += " – " + stamp(last)
+		}
+		lines = append(lines, observed)
+	}
+	add := func(n int, en, deText string) {
+		if n > 0 {
+			lines = append(lines, fmt.Sprintf("%d × %s", n, tr(en, deText)))
+		}
+	}
+	add(roles["root"], "Direct root login", "Direkte Anmeldung als root")
+	add(roles["monitoring"], "Known monitoring access", "Bekannter Überwachungszugang")
+	add(roles["backup"], "Known backup access", "Bekannter Sicherungszugang")
+	add(roles["changed"], "Known service key, different source", "Dienstschlüssel mit abweichender Herkunft")
+	add(roles["password"], "Password login accepted", "Passwortanmeldung akzeptiert")
+	add(roles["interactive"], "Interactive login accepted", "Interaktive Anmeldung akzeptiert")
+	add(unknown, "Access without a matching service profile", "Zugang ohne passendes Dienstprofil")
+	add(denied, "Rejected SSH event", "Abgewiesenes SSH-Ereignis")
+	if methods["chain"] > 0 {
+		add(methods["chain"], "Key and interactive step documented", "Schlüssel und interaktiver Schritt belegt")
+	}
+	if methods["pam"] > 0 {
+		add(methods["pam"], "Interactive step documented, previous step unconfirmed", "Interaktiver Schritt belegt, vorheriger Schritt nicht im Protokoll bestätigt")
+	}
+	keys := make([]string, 0, len(counts))
+	for k := range counts {
+		if strings.HasPrefix(k, "fleetdeck.") {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		names := map[string][2]string{
+			"fleetdeck.auth.login.succeeded":       {"Dashboard sign-in accepted", "Anmeldung am Portal erfolgreich"},
+			"fleetdeck.auth.login.failed":          {"Dashboard sign-in rejected", "Anmeldung am Portal abgewiesen"},
+			"fleetdeck.operator.denied.failed":     {"Personal device access denied", "Persönlicher Gerätezugriff abgewiesen"},
+			"fleetdeck.operator.request.succeeded": {"Authenticated change request accepted", "Angemeldete Änderung angenommen"},
+			"fleetdeck.operator.request.failed":    {"Authenticated change request failed", "Angemeldete Änderung fehlgeschlagen"},
+			"fleetdeck.backup.restore.failed":      {"Restore failed", "Wiederherstellung fehlgeschlagen"}, "fleetdeck.backup.restore.succeeded": {"Restore completed", "Wiederherstellung abgeschlossen"}, "fleetdeck.backup.create.failed": {"Backup failed", "Sicherung fehlgeschlagen"}, "fleetdeck.backup.create.succeeded": {"Backup completed", "Sicherung abgeschlossen"}}
+		name := names[k]
+		if name[0] == "" {
+			if strings.HasSuffix(k, ".failed") {
+				name = [2]string{"FleetDeck operation failed", "FleetDeck-Vorgang fehlgeschlagen"}
+			} else {
+				name = [2]string{"FleetDeck operation completed", "FleetDeck-Vorgang abgeschlossen"}
+			}
+		}
+		add(counts[k], name[0], name[1])
+	}
+	heading := tr("Next step", "Nächster Schritt")
+	if counts["fleetdeck.auth.login.succeeded"] == 0 && level == "info" && roles["monitoring"]+roles["backup"] > 0 && roles["interactive"] == 0 {
+		heading = tr("Why this is expected", "Warum das zu erwarten ist")
+	}
+	return title, level, heading + "\n" + next + "\n\n" + tr("Observed", "Beobachtet") + "\n" + strings.Join(lines, "\n")
+}

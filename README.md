@@ -130,6 +130,8 @@ no cross-server write actions. See [management groups versus HA](docs/CLUSTERS.m
 | [Installation](INSTALL.md) | [Host firewall and isolation](docs/SERVER_SECURITY.md) |
 | [Production readiness](docs/PRODUCTION_READINESS.md) | [Investigating vulnerabilities](docs/SECURITY_TRIAGE.md) |
 | [Workstation and server inventory](docs/LOCAL_CLIENT.md) | [SSH MFA and recovery](docs/SSH_ACCESS.md) |
+| [Personal operator enrollment and revocation](docs/PERSONAL_OPERATORS.md) | [Host changes and temporary SSH bans](docs/HOST_GUARD.md) |
+| [Operator notifications and offline previews](docs/OPERATOR_NOTIFICATIONS.md) | [Backup integrity and recovery drills](docs/RECOVERY_SAFETY.md) |
 | [Private central server overview](docs/FLEET_OVERVIEW.md) | [Server groups and HA boundaries](docs/CLUSTERS.md) |
 | [Protected project deployment](docs/PROJECT_DEPLOY.md) | [Authelia and passkeys](docs/AUTHELIA.md) |
 | [Application coverage](docs/APPLICATION_COVERAGE.md) | [Admin access](docs/ADMIN_ACCESS.md) |

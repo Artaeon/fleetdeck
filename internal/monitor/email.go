@@ -4,6 +4,7 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
+	"golang.org/x/sys/unix"
 	"io"
 	"net"
 	"net/mail"
@@ -27,7 +28,7 @@ type EmailProvider struct {
 func (p *EmailProvider) Name() string { return "email" }
 
 func LoadEmailProvider(path string, recipients []string) (*EmailProvider, error) {
-	f, err := os.Open(path)
+	f, err := os.OpenFile(path, os.O_RDONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW, 0)
 	if err != nil {
 		return nil, fmt.Errorf("opening SMTP configuration: %w", err)
 	}

@@ -90,7 +90,16 @@ func (db *DB) UpdateProjectStatus(name, status string) error {
 	return nil
 }
 
-func (db *DB) DeleteProject(name string) error {
+func (db *DB) DeleteProject(name string) error { return db.deleteProject(name, "") }
+
+func (db *DB) UnregisterStopped(name, id string) error {
+	if id == "" {
+		return fmt.Errorf("project identity required")
+	}
+	return db.deleteProject(name, id)
+}
+
+func (db *DB) deleteProject(name, stoppedID string) error {
 	tx, err := db.conn.Begin()
 	if err != nil {
 		return err
@@ -105,6 +114,16 @@ func (db *DB) DeleteProject(name string) error {
 		return err
 	}
 
+	if stoppedID != "" {
+		var safe bool
+		err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM projects WHERE id=? AND name=? AND status='stopped' AND NOT EXISTS(SELECT 1 FROM backups WHERE project_id=?))`, stoppedID, name, stoppedID).Scan(&safe)
+		if err != nil {
+			return err
+		}
+		if id != stoppedID || !safe {
+			return fmt.Errorf("project changed, running or has a backup catalog")
+		}
+	}
 	if _, err := tx.Exec(`DELETE FROM secrets WHERE project_id = ?`, id); err != nil {
 		return err
 	}

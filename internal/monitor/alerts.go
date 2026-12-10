@@ -44,6 +44,7 @@ type AlertManager struct {
 	failureThreshold int
 	states           map[string]*targetState
 	mu               sync.Mutex
+	deliveryMu       sync.Mutex
 	outbox           *alertOutbox
 }
 

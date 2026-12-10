@@ -91,7 +91,7 @@ func TestDeleteIsIdempotent(t *testing.T) {
 // becoming an empty string after some future refactor.
 func TestPushReturnsRemotePath(t *testing.T) {
 	fakeRclone := writeFakeRclone(t, map[string]fakeResponse{
-		"copy": {}, // exit 0, no output
+		"copy": {}, "check": {},
 	})
 
 	r := &Rclone{Target: "b2:fleet-backups", Binary: fakeRclone}
@@ -118,8 +118,8 @@ func TestPushSurfacesRcloneFailure(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error for non-zero rclone exit")
 	}
-	if !strings.Contains(err.Error(), "quota exceeded") {
-		t.Errorf("error should mention rclone stderr, got: %v", err)
+	if strings.Contains(err.Error(), "quota exceeded") {
+		t.Errorf("error exposed private rclone stderr, got: %v", err)
 	}
 	if !strings.Contains(err.Error(), "bk-abc") {
 		t.Errorf("error should mention the destination path, got: %v", err)
@@ -179,4 +179,12 @@ func mustMarshalJSON(t *testing.T, v any) string {
 		t.Fatalf("marshal: %v", err)
 	}
 	return string(b)
+}
+
+func TestFailedReadbackIsNotSuccessfulUpload(t *testing.T) {
+	r := &Rclone{Target: "store:backups", Binary: writeFakeRclone(t, map[string]fakeResponse{"copy": {}, "check": {exitCode: 1, stderr: "private-detail"}})}
+	dest, err := r.Push(context.Background(), t.TempDir(), "example")
+	if dest != "" || err == nil || strings.Contains(err.Error(), "private-detail") {
+		t.Fatal("unverified upload or leaked diagnostic", err)
+	}
 }

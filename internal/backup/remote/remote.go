@@ -29,6 +29,8 @@ type Driver interface {
 	// and timeout; drivers MUST respect ctx.Done().
 	Push(ctx context.Context, localPath, backupID string) (remoteLocation string, err error)
 
+	Check(ctx context.Context, localPath, backupID string) error
+
 	// List returns backup IDs currently present on the remote. Used to
 	// detect drift between local records and remote storage.
 	List(ctx context.Context) ([]string, error)

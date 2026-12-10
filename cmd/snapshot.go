@@ -28,7 +28,9 @@ var snapshotCmd = &cobra.Command{
 		}
 
 		// Enforce retention
-		backup.EnforceRetention(cfg, d, p.ID)
+		if err := backup.EnforceRetention(cfg, d, p.ID); err != nil {
+			return fmt.Errorf("snapshot saved, retention stopped: %w", err)
+		}
 
 		fmt.Println()
 		ui.Success("Snapshot created: %s", record.ID[:12])

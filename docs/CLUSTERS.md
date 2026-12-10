@@ -62,3 +62,9 @@ FleetDeck's local overview can group separately enrolled hosts; it does not
 validate orchestrator health or certify the HA properties of those hosts. The
 first production use should remain the simpler independent-host model unless
 the application actually needs, and the operator can maintain, a tested cluster.
+
+## Roadmap only
+
+For a future group of three, four or five VPSs, evaluate [K3s embedded etcd](https://docs.k3s.io/datastore/ha-embedded) with an odd voting set and distinct failure domains. Keep spare capacity for one unavailable node. Use declared CPU and memory requests, [placement constraints](https://kubernetes.io/docs/concepts/scheduling-eviction/topology-spread-constraints/) and readiness checks. Drain one node at a time and stop on failed health, stale backup or loss of quorum.
+
+Start with stateless replicas. Require application-specific consistency, tested independent recovery and fencing of the former writer before stateful promotion. For suspected compromise isolate the affected node, revoke credentials, preserve evidence and deploy trusted artifacts only. Never copy a suspect machine wholesale. This is a design direction. No cluster is created by upgrading FleetDeck.

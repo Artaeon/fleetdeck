@@ -37,7 +37,7 @@ Repeat `--allow-client-cert` for each admitted device. Each file contains exactl
 one public leaf certificate. TLS 1.3 verifies the client chain, validity and
 clientAuth usage, then checks the exact certificate against the allowlist. A
 valid certificate issued by the same CA is insufficient if it is not listed.
-The API token is still required. Browser sessions are bound to the verified
+Token mode still requires the API token. OIDC mode requires a verified identity. Browser sessions are bound to the verified
 client certificate; copying a cookie to another admitted device does not grant
 access. Proxy headers cannot supply the device identity.
 
@@ -45,8 +45,16 @@ Remove a device's allowlist entry and restart the dashboard to revoke it. Restar
 closes existing connections and invalidates all browser sessions. Certificates
 and trust files are loaded at startup; there is no hot reload or CRL/OCSP service.
 Renewed certificates need new allowlist entries. TLS session tickets are disabled.
-Certificate expiry is checked at connection establishment; revoke/restart promptly
-after a device loss instead of relying on expiry for active connections.
+The portal also checks certificate chain validity times on each request. Revoke
+lost credentials promptly. Optional [personal bindings](PERSONAL_OPERATORS.md)
+can withdraw one person/device pair on the next authenticated request.
+Token browser sessions last at most 30 minutes. OIDC sessions retain their
+shorter lifetime. Use a private browser profile and log out when done.
+
+The portal restricts scripts to its own origin and disables inline event handlers.
+Styles still permit inline declarations. See the [OWASP CSP guide](https://cheatsheetseries.owasp.org/cheatsheets/Content_Security_Policy_Cheat_Sheet.html)
+and the [API migration notes](RECOVERY_SAFETY.md#portal-changes-for-api-clients)
+before upgrading automation.
 
 The entire TLS listener requires client certificates, including `/healthz`,
 `/metrics` and webhooks. Public GitHub webhook delivery therefore cannot connect

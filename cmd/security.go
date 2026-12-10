@@ -57,9 +57,22 @@ var securityCheckCmd = &cobra.Command{
 		ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
 		defer cancel()
 		checker := securitywatch.New()
-		checker.SourceBranch, checker.SourceCommit = sourceBranch, Commit
+		v, rev := Version, Commit
+		track, _ := cmd.Flags().GetBool("installed-cli")
+		if track {
+			var err error
+			v, rev, err = installedBuild(ctx)
+			if err != nil {
+				return err
+			}
+		}
+		checker.IncludeCandidates, _ = cmd.Flags().GetBool("release-candidates")
+		if checker.IncludeCandidates && sourceBranch != "" {
+			return fmt.Errorf("select one release channel")
+		}
+		checker.SourceBranch, checker.SourceCommit = sourceBranch, rev
 		checker.ScanTimeout = scanTimeout
-		report := checker.Run(ctx, repo, Version)
+		report := checker.Run(ctx, repo, v)
 		if err := json.NewEncoder(cmd.OutOrStdout()).Encode(report); err != nil {
 			return err
 		}
@@ -103,6 +116,8 @@ func validateSecurityTimeouts(scan, total time.Duration) error {
 }
 
 func init() {
+	securityCheckCmd.Flags().Bool("installed-cli", false, "Compare the root-owned CLI at /usr/local/bin/fleetdeck when a separate notifier is used")
+	securityCheckCmd.Flags().Bool("release-candidates", false, "Track numbered stable and release-candidate publications")
 	securityCheckCmd.Flags().Duration("scan-timeout", 5*time.Minute, "Maximum time for each image scan (1m–30m)")
 	securityCheckCmd.Flags().Duration("timeout", 30*time.Minute, "Maximum time for all checks (5m–2h, at least scan-timeout)")
 	securityCheckCmd.Flags().String("repository", "", "FleetDeck release repository (defaults to this build's repository)")

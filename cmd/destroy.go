@@ -40,7 +40,9 @@ var destroyCmd = &cobra.Command{
 		}
 
 		// Auto-snapshot before destruction
-		autoSnapshot(name, "destroy")
+		if err := autoSnapshot(name, "destroy"); err != nil {
+			return fmt.Errorf("destruction stopped: %w", err)
+		}
 
 		totalSteps := 4
 		var warnings []string

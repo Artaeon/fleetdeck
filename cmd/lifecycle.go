@@ -12,22 +12,26 @@ import (
 	"github.com/spf13/cobra"
 )
 
-func autoSnapshot(projectName, trigger string) {
+func autoSnapshot(projectName, trigger string) error {
 	if cfg == nil || !cfg.Backup.AutoSnapshot {
-		return
+		return nil
 	}
 	d := openDB()
 	p, err := d.GetProject(projectName)
 	if err != nil {
-		return
+		return err
 	}
 	ui.Info("Creating auto-snapshot before %s...", trigger)
-	if _, err := backup.CreateBackup(cfg, d, p, "snapshot", "pre-"+trigger, backup.Options{}); err != nil {
-		ui.Warn("Auto-snapshot failed: %v", err)
-	} else {
-		ui.Success("Auto-snapshot created")
+	_, err = backup.CreateBackup(cfg, d, p, "snapshot", "pre-"+trigger, backup.Options{})
+	if err != nil {
+		audit.Log("backup.create", p.Name, "safety snapshot failed", false)
+		return fmt.Errorf("safety snapshot failed: %w", err)
 	}
-	backup.EnforceRetention(cfg, d, p.ID)
+	ui.Success("Auto-snapshot verified")
+	if err := backup.EnforceRetention(cfg, d, p.ID); err != nil {
+		ui.Warn("Older snapshots retained: %v", err)
+	}
+	return nil
 }
 
 var startCmd = &cobra.Command{
@@ -42,7 +46,9 @@ var startCmd = &cobra.Command{
 		}
 
 		// Auto-snapshot before start (protects against bad deployments)
-		autoSnapshot(p.Name, "start")
+		if err := autoSnapshot(p.Name, "start"); err != nil {
+			ui.Warn("%v", err)
+		}
 
 		ui.Info("Starting %s...", p.Name)
 		if err := project.ComposeUp(p.ProjectPath); err != nil {
@@ -82,7 +88,9 @@ var stopCmd = &cobra.Command{
 			return err
 		}
 
-		autoSnapshot(p.Name, "stop")
+		if err := autoSnapshot(p.Name, "stop"); err != nil {
+			ui.Warn("%v", err)
+		}
 
 		ui.Info("Stopping %s...", p.Name)
 		if err := project.ComposeDown(p.ProjectPath); err != nil {
@@ -112,7 +120,9 @@ var restartCmd = &cobra.Command{
 			return err
 		}
 
-		autoSnapshot(p.Name, "restart")
+		if err := autoSnapshot(p.Name, "restart"); err != nil {
+			ui.Warn("%v", err)
+		}
 
 		ui.Info("Restarting %s...", p.Name)
 		if err := project.ComposeRestart(p.ProjectPath); err != nil {

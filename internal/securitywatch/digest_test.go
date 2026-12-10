@@ -1,6 +1,7 @@
 package securitywatch
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -51,5 +52,42 @@ func TestNotificationsIgnoreContainerReplacementAndHealthyInventory(t *testing.T
 	}
 	if len(p.sent) != 4 {
 		t.Fatal("artifact change hidden")
+	}
+}
+
+func TestTrendUsesEachRecipientsLastSuccessfulNotice(t *testing.T) {
+	t.Setenv("FLEETDECK_ALERT_LANGUAGE", "de")
+	a, b := &provider{name: "a"}, &provider{name: "b"}
+	ps := []monitor.AlertProvider{a, b}
+	s := State{}
+	r := Report{Release: Check{Status: "up_to_date"}, Host: Check{Status: "up_to_date"}, Inventory: Check{Status: "checked"}, Images: []Image{{Status: "checked", Findings: []Finding{{ID: "one", Severity: "critical"}}}}}
+	if err := Notify(&s, r, "node", ps); err != nil {
+		t.Fatal(err)
+	}
+	b.fail = true
+	r.Images[0].Findings = append(r.Images[0].Findings, Finding{ID: "two", Severity: "critical"})
+	if err := Notify(&s, r, "node", ps); err == nil {
+		t.Fatal("delivery failure hidden")
+	}
+	b.fail = false
+	r.Images[0].Findings = nil
+	if err := Notify(&s, r, "node", ps); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(a.sent[2].Message, "kritisch 2 → 0") || !strings.Contains(b.sent[2].Message, "kritisch 1 → 0") {
+		t.Fatal("wrong per-recipient comparison")
+	}
+}
+
+func TestMissingEvidenceCannotSignalRecovery(t *testing.T) {
+	p := &provider{name: "test"}
+	s := State{}
+	for _, r := range []Report{{Host: Check{Status: "update_available"}}, {}, {Release: Check{Status: "up_to_date"}, Host: Check{Status: "unrecognized"}, Inventory: Check{Status: "checked"}, Images: []Image{{}}}} {
+		if err := Notify(&s, r, "node", []monitor.AlertProvider{p}); err != nil {
+			t.Fatal(err)
+		}
+		if len(p.sent) == 0 || p.sent[len(p.sent)-1].Level == "info" || !s.Deliveries["test"].Alerted {
+			t.Fatal("unverified recovery")
+		}
 	}
 }

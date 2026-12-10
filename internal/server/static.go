@@ -896,8 +896,8 @@ const appJS = `
     // -----------------------------------------------------------------------
     // API helper
     // -----------------------------------------------------------------------
-    function api(method, path, body) {
-        var opts = { method: method, credentials: 'same-origin', headers: {} };
+    function api(method, path, body, headers) {
+        var opts = { method: method, credentials: 'same-origin', headers: headers || {} };
         if (body) {
             opts.headers['Content-Type'] = 'application/json';
             opts.body = JSON.stringify(body);
@@ -939,7 +939,7 @@ const appJS = `
         panel.innerHTML =
             '<div class="panel-header">' +
                 '<h2>' + escapeHTML(title) + '</h2>' +
-                '<button class="panel-close" onclick="window.__closePanel()">&times;</button>' +
+                '<button class="panel-close" data-action="closePanel">&times;</button>' +
             '</div>' +
             '<div class="panel-body">' + contentHTML + '</div>';
         requestAnimationFrame(function() {
@@ -1187,7 +1187,7 @@ const appJS = `
             var shown = projects.slice(0, 10);
             for (var j = 0; j < shown.length; j++) {
                 var p = shown[j];
-                html += '<tr onclick="location.hash=\'#/project/' + escapeHTML(p.name) + '\'" style="cursor:pointer">';
+                html += '<tr data-action="openProject" data-name="' + escapeHTML(p.name) + '" style="cursor:pointer">';
                 html += '<td><span class="table-link">' + escapeHTML(p.name) + '</span></td>';
                 html += '<td>' + statusDot(p.status) + escapeHTML(p.status) + '</td>';
                 html += '<td class="text-secondary">' + escapeHTML(p.domain) + '</td>';
@@ -1277,14 +1277,14 @@ const appJS = `
         html += '<div class="filter-bar">';
         html += '<div class="search-bar">';
         html += '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>';
-        html += '<input type="text" id="project-search" placeholder="Search projects..." oninput="window.__filterProjects()">';
+        html += '<input type="text" id="project-search" placeholder="Search projects...">';
         html += '</div>';
-        html += '<select id="project-filter-status" class="form-select" style="width:auto" onchange="window.__filterProjects()">';
+        html += '<select id="project-filter-status" class="form-select" style="width:auto">';
         html += '<option value="">All Status</option><option value="running">Running</option>';
         html += '<option value="stopped">Stopped</option><option value="error">Error</option>';
         html += '</select>';
         html += '</div>';
-        html += '<button class="btn btn-primary" onclick="window.__openCreateProject()">New Project</button>';
+        html += '<button class="btn btn-primary" data-action="openCreateProject">New Project</button>';
         html += '</div>';
 
         html += '<div id="projects-list">';
@@ -1301,7 +1301,7 @@ const appJS = `
         var html = '<div class="projects-grid">';
         for (var i = 0; i < projects.length; i++) {
             var p = projects[i];
-            html += '<div class="project-card" onclick="location.hash=\'#/project/' + escapeHTML(p.name) + '\'">';
+            html += '<div class="project-card" data-action="openProject" data-name="' + escapeHTML(p.name) + '">';
             html += '<div class="project-card-header">';
             html += '<span class="project-card-name">' + escapeHTML(p.name) + '</span>';
             html += statusBadge(p.status);
@@ -1339,7 +1339,7 @@ const appJS = `
         html += '<div class="form-group"><label class="form-label">GitHub Repo (optional)</label>';
         html += '<input class="form-input" name="github_repo" placeholder="user/repo"></div>';
         html += '<div class="panel-footer" style="padding:0;border:none;margin-top:16px">';
-        html += '<button type="button" class="btn btn-secondary" onclick="window.__closePanel()">Cancel</button>';
+        html += '<button type="button" class="btn btn-secondary" data-action="closePanel">Cancel</button>';
         html += '<button type="submit" class="btn btn-primary">Create Project</button>';
         html += '</div></form>';
 
@@ -1416,23 +1416,23 @@ const appJS = `
         html += statusBadge(project.status);
         html += '<div class="btn-group" style="margin-left:auto">';
         if (project.status === 'running') {
-            html += '<button class="btn btn-secondary btn-sm" onclick="window.__projectAction(\'' + escapeHTML(name) + '\',\'restart\')">Restart</button>';
-            html += '<button class="btn btn-secondary btn-sm" onclick="window.__projectAction(\'' + escapeHTML(name) + '\',\'stop\')">Stop</button>';
+            html += '<button class="btn btn-secondary btn-sm" data-action="projectAction" data-name="' + escapeHTML(name) + '" data-value="restart">Restart</button>';
+            html += '<button class="btn btn-secondary btn-sm" data-action="projectAction" data-name="' + escapeHTML(name) + '" data-value="stop">Stop</button>';
         } else {
-            html += '<button class="btn btn-primary btn-sm" onclick="window.__projectAction(\'' + escapeHTML(name) + '\',\'start\')">Start</button>';
+            html += '<button class="btn btn-primary btn-sm" data-action="projectAction" data-name="' + escapeHTML(name) + '" data-value="start">Start</button>';
         }
-        html += '<button class="btn btn-secondary btn-sm" onclick="window.__deployProject(\'' + escapeHTML(name) + '\')">Deploy</button>';
-        html += '<button class="btn btn-danger btn-sm" onclick="window.__deleteProject(\'' + escapeHTML(name) + '\')">Delete</button>';
+        html += '<button class="btn btn-secondary btn-sm" data-action="deployProject" data-name="' + escapeHTML(name) + '">Deploy</button>';
+        html += '<button class="btn btn-danger btn-sm" data-action="deleteProject" data-name="' + escapeHTML(name) + '">Unregister</button>';
         html += '</div></div>';
 
         // Tabs
         html += '<div class="tabs">';
-        html += '<button class="tab-btn active" onclick="window.__switchTab(this,\'overview\')">Overview</button>';
-        html += '<button class="tab-btn" onclick="window.__switchTab(this,\'logs\')">Logs</button>';
-        html += '<button class="tab-btn" onclick="window.__switchTab(this,\'backups\')">Backups</button>';
-        html += '<button class="tab-btn" onclick="window.__switchTab(this,\'deployments\')">Deployments</button>';
-        html += '<button class="tab-btn" onclick="window.__switchTab(this,\'envs\')">Environments</button>';
-        html += '<button class="tab-btn" onclick="window.__switchTab(this,\'health\')">Health</button>';
+        html += '<button class="tab-btn active" data-action="switchTab" data-value="overview">Overview</button>';
+        html += '<button class="tab-btn" data-action="switchTab" data-value="logs">Logs</button>';
+        html += '<button class="tab-btn" data-action="switchTab" data-value="backups">Backups</button>';
+        html += '<button class="tab-btn" data-action="switchTab" data-value="deployments">Deployments</button>';
+        html += '<button class="tab-btn" data-action="switchTab" data-value="envs">Environments</button>';
+        html += '<button class="tab-btn" data-action="switchTab" data-value="health">Health</button>';
         html += '</div>';
 
         // Tab: Overview
@@ -1455,7 +1455,7 @@ const appJS = `
         html += '<select id="log-lines" class="form-select" style="width:auto">';
         html += '<option value="50">50 lines</option><option value="100" selected>100 lines</option>';
         html += '<option value="500">500 lines</option></select>';
-        html += '<button class="btn btn-secondary btn-sm" onclick="window.__loadLogs(\'' + escapeHTML(name) + '\')">Refresh</button>';
+        html += '<button class="btn btn-secondary btn-sm" data-action="loadLogs" data-name="' + escapeHTML(name) + '">Refresh</button>';
         html += '</div>';
         html += '<pre class="log-output" id="log-output">Click refresh to load logs...</pre>';
         html += '</div>';
@@ -1463,7 +1463,7 @@ const appJS = `
         // Tab: Backups
         html += '<div class="tab-content" id="tab-backups">';
         html += '<div class="section-header mb-16"><span class="section-title">Backups</span>';
-        html += '<button class="btn btn-primary btn-sm" onclick="window.__createBackup(\'' + escapeHTML(name) + '\')">Create Backup</button></div>';
+        html += '<button class="btn btn-primary btn-sm" data-action="createBackup" data-name="' + escapeHTML(name) + '">Create Backup</button></div>';
         html += '<div id="backup-list"><div class="loading-spinner"></div></div>';
         html += '</div>';
 
@@ -1528,19 +1528,19 @@ const appJS = `
 
     window.__deleteProject = function(name) {
         openModal(
-            '<h3>Delete Project</h3>' +
-            '<p>Are you sure you want to delete <strong>' + escapeHTML(name) + '</strong>? This action cannot be undone.</p>' +
+            '<h3>Remove registration</h3>' +
+            '<p>Remove the stopped project <strong>' + escapeHTML(name) + '</strong> from FleetDeck? Files stay on disk. Registry history and stored project settings will be removed. Projects with backup records stay registered.</p>' +
             '<div class="modal-actions">' +
-                '<button class="btn btn-secondary" onclick="window.__closeModal()">Cancel</button>' +
-                '<button class="btn btn-danger" onclick="window.__confirmDelete(\'' + escapeHTML(name) + '\')">Delete</button>' +
+                '<button class="btn btn-secondary" data-action="closeModal">Cancel</button>' +
+                '<button class="btn btn-danger" data-action="confirmDelete" data-name="' + escapeHTML(name) + '">Unregister</button>' +
             '</div>'
         );
     };
 
     window.__confirmDelete = function(name) {
-        api('DELETE', '/api/projects/' + name).then(function() {
+        api('DELETE', '/api/projects/' + name + '?keep-data=true').then(function() {
             closeModal();
-            toast('Project deleted', 'success');
+            toast('Registration removed. Project files retained.', 'success');
             location.hash = '#/projects';
         }).catch(function(err) {
             closeModal();
@@ -1574,7 +1574,7 @@ const appJS = `
                 html += '<td>' + escapeHTML(b.type) + '</td>';
                 html += '<td>' + escapeHTML(b.size) + '</td>';
                 html += '<td class="text-secondary">' + timeAgo(b.created_at) + '</td>';
-                html += '<td><button class="btn btn-ghost btn-sm" onclick="window.__restoreBackup(\'' + escapeHTML(name) + '\',\'' + escapeHTML(b.id) + '\')">Restore</button></td>';
+                html += '<td><button class="btn btn-ghost btn-sm" data-action="restoreBackup" data-name="' + escapeHTML(name) + '" data-value="' + escapeHTML(b.id) + '">Restore</button></td>';
                 html += '</tr>';
             }
             html += '</tbody></table>';
@@ -1598,8 +1598,8 @@ const appJS = `
             '<h3>Restore Backup</h3>' +
             '<p>Are you sure you want to restore this backup? Current data will be overwritten.</p>' +
             '<div class="modal-actions">' +
-                '<button class="btn btn-secondary" onclick="window.__closeModal()">Cancel</button>' +
-                '<button class="btn btn-primary" onclick="window.__confirmRestore(\'' + escapeHTML(name) + '\',\'' + escapeHTML(backupId) + '\')">Restore</button>' +
+                '<button class="btn btn-secondary" data-action="closeModal">Cancel</button>' +
+                '<button class="btn btn-primary" data-action="confirmRestore" data-name="' + escapeHTML(name) + '" data-value="' + escapeHTML(backupId) + '">Restore</button>' +
             '</div>'
         );
     };
@@ -1885,7 +1885,7 @@ const appJS = `
                 html += '<td>' + escapeHTML(v.project || '-') + '</td>';
                 html += '<td><code>' + escapeHTML(v.mount_path || v.path || '-') + '</code></td>';
                 html += '<td class="text-secondary">' + timeAgo(v.created_at) + '</td>';
-                html += '<td><button class="btn btn-ghost btn-sm" onclick="window.__deleteVolume(\'' + escapeHTML(v.name || '') + '\')">Delete</button></td>';
+                html += '<td><button class="btn btn-ghost btn-sm" data-action="deleteVolume" data-name="' + escapeHTML(v.name || '') + '">Delete</button></td>';
                 html += '</tr>';
             }
             html += '</tbody></table></div>';
@@ -1901,16 +1901,23 @@ const appJS = `
     window.__deleteVolume = function(name) {
         openModal(
             '<h3>Delete Volume</h3>' +
-            '<p>Are you sure you want to delete volume <strong>' + escapeHTML(name) + '</strong>? All data will be lost.</p>' +
+            '<p>Are you sure you want to delete volume <strong>' + escapeHTML(name) + '</strong>? This permanently removes its data. Check your recovery copy first.</p>' +
+            '<label for="volume-confirm">Type the exact volume name to delete it</label><input id="volume-confirm" autocomplete="off">' +
             '<div class="modal-actions">' +
-                '<button class="btn btn-secondary" onclick="window.__closeModal()">Cancel</button>' +
-                '<button class="btn btn-danger" onclick="window.__confirmDeleteVolume(\'' + escapeHTML(name) + '\')">Delete</button>' +
+                '<button class="btn btn-secondary" data-action="closeModal">Cancel</button>' +
+                '<button class="btn btn-danger" data-action="confirmDeleteVolume" data-name="' + escapeHTML(name) + '">Delete</button>' +
             '</div>'
         );
     };
 
     window.__confirmDeleteVolume = function(name) {
-        api('DELETE', '/api/volumes/' + name).then(function() {
+        var input = document.getElementById('volume-confirm');
+        if (!input || input.value !== name) {
+            toast('Enter the exact volume name', 'error');
+            if (input) input.focus();
+            return;
+        }
+        api('DELETE', '/api/volumes/' + encodeURIComponent(name), null, {'X-FleetDeck-Confirm-Volume': input.value}).then(function() {
             closeModal();
             toast('Volume deleted', 'success');
             renderVolumes();
@@ -1928,7 +1935,7 @@ const appJS = `
         var html = '<div class="card">';
         html += '<div class="card-header"><span class="card-title">Discover Services</span></div>';
         html += '<p class="text-secondary mb-16">Scan for running services and containers on this server.</p>';
-        html += '<button class="btn btn-primary" id="discover-btn" onclick="window.__runDiscovery()">Run Discovery</button>';
+        html += '<button class="btn btn-primary" id="discover-btn" data-action="runDiscovery">Run Discovery</button>';
         html += '<div id="discovery-results" class="mt-24"></div>';
         html += '</div>';
         setBody(html);
@@ -2115,6 +2122,38 @@ const appJS = `
     // -----------------------------------------------------------------------
     // Initialize
     // -----------------------------------------------------------------------
+    // Attribute values are data, never JavaScript. Dispatch only known actions.
+    document.addEventListener('input', function(e) {
+        if (e.target.id === 'project-search') window.__filterProjects();
+    });
+    document.addEventListener('change', function(e) {
+        if (e.target.id === 'project-filter-status') window.__filterProjects();
+    });
+    document.addEventListener('click', function(e) {
+        var el = e.target.closest('[data-action]');
+        if (!el || el.disabled) return;
+        var name = el.dataset.name, value = el.dataset.value;
+        switch (el.dataset.action) {
+        case 'openProject': location.hash = '#/project/' + encodeURIComponent(name); break;
+        case 'closePanel': closePanel(); break;
+        case 'closeModal': closeModal(); break;
+        case 'openCreateProject': window.__openCreateProject(); break;
+        case 'switchTab': window.__switchTab(el, value); break;
+        case 'projectAction':
+            if (['start', 'stop', 'restart'].includes(value)) window.__projectAction(name, value);
+            break;
+        case 'deployProject': window.__deployProject(name); break;
+        case 'deleteProject': window.__deleteProject(name); break;
+        case 'confirmDelete': window.__confirmDelete(name); break;
+        case 'loadLogs': window.__loadLogs(name); break;
+        case 'createBackup': window.__createBackup(name); break;
+        case 'restoreBackup': window.__restoreBackup(name, value); break;
+        case 'confirmRestore': window.__confirmRestore(name, value); break;
+        case 'deleteVolume': window.__deleteVolume(name); break;
+        case 'confirmDeleteVolume': window.__confirmDeleteVolume(name); break;
+        case 'runDiscovery': window.__runDiscovery(); break;
+        }
+    });
     window.addEventListener('hashchange', navigate);
     document.addEventListener('DOMContentLoaded', function() {
         navigate();

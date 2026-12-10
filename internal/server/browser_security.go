@@ -1,10 +1,12 @@
 package server
 
 import (
+	"crypto/x509"
 	"net"
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 )
 
 func peerIP(r *http.Request) string {
@@ -45,8 +47,11 @@ func safeTransport(r *http.Request) bool {
 }
 
 func sameOrigin(r *http.Request) bool {
+	if len(r.Header.Values("Origin")) != 1 || r.Header.Get("Sec-Fetch-Site") == "cross-site" {
+		return false
+	}
 	origin, err := url.Parse(r.Header.Get("Origin"))
-	if err != nil || origin.User != nil || origin.Host == "" || origin.Path != "" || origin.RawQuery != "" || origin.Fragment != "" {
+	if err != nil || origin.User != nil || origin.Host == "" || origin.Path != "" || origin.ForceQuery || origin.RawQuery != "" || origin.Fragment != "" {
 		return false
 	}
 	scheme := "http"
@@ -66,4 +71,42 @@ func safeCookieRequest(r *http.Request) bool {
 	default:
 		return sameOrigin(r)
 	}
+}
+
+// A browser may reuse an HTTP/2 connection long after the TLS handshake.
+// Recheck the validity window of a complete verified chain on each request.
+func currentDeviceChain(chains [][]*x509.Certificate, now time.Time) bool {
+	for _, chain := range chains {
+		valid := len(chain) > 0
+		for _, cert := range chain {
+			if cert == nil || now.Before(cert.NotBefore) || !now.Before(cert.NotAfter) {
+				valid = false
+				break
+			}
+		}
+		if valid {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) checkRequestCredentials(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.TLS != nil && len(r.TLS.VerifiedChains) > 0 && !currentDeviceChain(r.TLS.VerifiedChains, time.Now()) {
+			writeError(w, http.StatusForbidden, "device certificate is no longer valid")
+			return
+		}
+		for _, name := range []string{"Authorization", "Origin", "X-Forwarded-Proto", "Sec-Fetch-Site"} {
+			if len(r.Header.Values(name)) > 1 {
+				writeError(w, http.StatusBadRequest, "ambiguous request headers")
+				return
+			}
+		}
+		if len(r.CookiesNamed(s.sessionCookieName())) > 1 || len(r.CookiesNamed(oidcPendingCookie)) > 1 {
+			writeError(w, http.StatusBadRequest, "ambiguous browser credentials")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }

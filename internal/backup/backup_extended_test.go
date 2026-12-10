@@ -986,13 +986,13 @@ func TestRetentionMaxAgeKeepsLastBackup(t *testing.T) {
 	database := newTestDB(t)
 	p := createProject(t, database, "ret-age-keep-last")
 
-	cfg := config.DefaultConfig()
+	cfg := retentionConfig(t)
 	cfg.Backup.MaxManualBackups = 100
 	cfg.Backup.MaxSnapshots = 100
 	cfg.Backup.MaxAgeDays = 1 // 1 day — all fresh backups survive
 
 	// Create a single backup
-	createBackupRecord(t, database, p.ID, "manual", "user")
+	createBackupRecord(t, cfg, database, p.ID, "manual", "user")
 
 	if err := EnforceRetention(cfg, database, p.ID); err != nil {
 		t.Fatalf("enforce retention: %v", err)
@@ -1008,13 +1008,13 @@ func TestRetentionZeroMaxAgeDisables(t *testing.T) {
 	database := newTestDB(t)
 	p := createProject(t, database, "ret-zero-age")
 
-	cfg := config.DefaultConfig()
+	cfg := retentionConfig(t)
 	cfg.Backup.MaxManualBackups = 100
 	cfg.Backup.MaxSnapshots = 100
 	cfg.Backup.MaxAgeDays = 0
 
 	for i := 0; i < 5; i++ {
-		createBackupRecord(t, database, p.ID, "manual", "user")
+		createBackupRecord(t, cfg, database, p.ID, "manual", "user")
 		time.Sleep(10 * time.Millisecond)
 	}
 
@@ -1032,13 +1032,13 @@ func TestRetentionCombinedCountAndAge(t *testing.T) {
 	database := newTestDB(t)
 	p := createProject(t, database, "ret-combined")
 
-	cfg := config.DefaultConfig()
+	cfg := retentionConfig(t)
 	cfg.Backup.MaxManualBackups = 3
 	cfg.Backup.MaxSnapshots = 100
 	cfg.Backup.MaxAgeDays = 365 // long age — only count matters
 
 	for i := 0; i < 5; i++ {
-		createBackupRecord(t, database, p.ID, "manual", "user")
+		createBackupRecord(t, cfg, database, p.ID, "manual", "user")
 		time.Sleep(10 * time.Millisecond)
 	}
 
@@ -1054,14 +1054,16 @@ func TestRetentionCombinedCountAndAge(t *testing.T) {
 
 func TestEnforceMaxCountZero(t *testing.T) {
 	database := newTestDB(t)
+	cfg := retentionConfig(t)
 	p := createProject(t, database, "maxcount-zero")
 
 	for i := 0; i < 5; i++ {
-		createBackupRecord(t, database, p.ID, "manual", "user")
+		createBackupRecord(t, cfg, database, p.ID, "manual", "user")
 	}
 
 	// Zero max count should disable enforcement
-	if err := enforceMaxCount(database, p.ID, "manual", 0); err != nil {
+	cfg.Backup.MaxManualBackups = 0
+	if err := EnforceRetention(cfg, database, p.ID); err != nil {
 		t.Fatalf("enforce max count: %v", err)
 	}
 
@@ -1073,14 +1075,16 @@ func TestEnforceMaxCountZero(t *testing.T) {
 
 func TestEnforceMaxCountOne(t *testing.T) {
 	database := newTestDB(t)
+	cfg := retentionConfig(t)
 	p := createProject(t, database, "maxcount-one")
 
 	for i := 0; i < 3; i++ {
-		createBackupRecord(t, database, p.ID, "snapshot", "pre-deploy")
+		createBackupRecord(t, cfg, database, p.ID, "snapshot", "pre-deploy")
 		time.Sleep(10 * time.Millisecond)
 	}
 
-	if err := enforceMaxCount(database, p.ID, "snapshot", 1); err != nil {
+	cfg.Backup.MaxSnapshots = 1
+	if err := EnforceRetention(cfg, database, p.ID); err != nil {
 		t.Fatalf("enforce max count: %v", err)
 	}
 

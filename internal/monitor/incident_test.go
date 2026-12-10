@@ -5,23 +5,46 @@ import (
 	"time"
 )
 
-type incidentCapture struct{ alerts []Alert }
-
-func (p *incidentCapture) Name() string       { return "test" }
-func (p *incidentCapture) Send(a Alert) error { p.alerts = append(p.alerts, a); return nil }
-
-func TestOneReferencePerOutage(t *testing.T) {
-	p := &incidentCapture{}
-	m := NewAlertManager([]AlertProvider{p}, 1)
+func TestObservationRestartRetryChangeRecovery(t *testing.T) {
+	path := queuePath(t)
+	a, b := &retryProvider{name: "a"}, &retryProvider{name: "b", fail: true}
+	open := func() *AlertManager {
+		q, e := NewDurableAlertManager([]AlertProvider{a, b}, 1, path)
+		if e != nil {
+			t.Fatal(e)
+		}
+		return q
+	}
 	now := time.Now()
-	target := Target{Name: "service-a", URL: "https://example.org"}
-	for i, code := range []int{503, 503, 200, 503} {
-		result := CheckResult{Target: target, CheckedAt: now.Add(time.Duration(i) * time.Minute), StatusCode: code, Healthy: code == 200}
-		if err := m.Process(result); err != nil {
+	q := open()
+	send := func(d string) {
+		t.Helper()
+		if err := q.Observe("host", d, Alert{Target: "node", Title: "safe", Timestamp: now}); err != nil {
+			t.Fatal(err)
+		}
+		if err := q.RetryPending(now); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if len(p.alerts) != 3 || p.alerts[0].Incident == "" || p.alerts[1].Incident != p.alerts[0].Incident || p.alerts[2].Incident == p.alerts[0].Incident {
-		t.Fatalf("incorrect incident correlation: %+v", p.alerts)
+	send("")
+	send(destinationHash("one"))
+	q.Close()
+	q = open()
+	defer q.Close()
+	send(destinationHash("one"))
+	send(destinationHash("two"))
+	send("")
+	send("")
+	if len(a.alerts) != 3 || len(b.alerts) != 1 {
+		t.Fatal("suppression or retry")
+	}
+	b.fail = false
+	for i := 1; i <= 3; i++ {
+		if err := q.RetryPending(now.Add(time.Duration(i) * time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(b.alerts) != 4 || a.alerts[0].Incident == "" || b.alerts[3].Incident != a.alerts[0].Incident {
+		t.Fatal("recovery lost ordering or identity")
 	}
 }

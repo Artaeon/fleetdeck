@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"os/exec"
+	"regexp"
 	"strings"
 
 	"github.com/fleetdeck/fleetdeck/internal/audit"
@@ -50,12 +51,16 @@ func (s *Server) handleDeleteVolume(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Basic validation: prevent shell injection
-	if strings.ContainsAny(name, " \t\n;|&$`\"'\\") {
+	if !regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*$`).MatchString(name) {
 		writeError(w, http.StatusBadRequest, "invalid volume name")
 		return
 	}
 
+	confirm := r.Header.Values("X-FleetDeck-Confirm-Volume")
+	if len(confirm) != 1 || confirm[0] != name {
+		writeError(w, http.StatusPreconditionFailed, "confirm the exact volume name before removal")
+		return
+	}
 	out, err := exec.Command("docker", "volume", "rm", name).CombinedOutput()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, fmt.Sprintf("failed to remove volume: %s", strings.TrimSpace(string(out))))

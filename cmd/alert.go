@@ -91,7 +91,16 @@ var alertWatchCmd = &cobra.Command{
 		}
 		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 		defer stop()
-		return notify.Watch(ctx, path, label, interval, providers)
+		lang, _ := cmd.Flags().GetString("language")
+		if !cmd.Flags().Changed("language") {
+			for _, provider := range providers {
+				if tg, ok := provider.(*monitor.TelegramProvider); ok && tg.Language != "" {
+					lang = tg.Language
+					break
+				}
+			}
+		}
+		return notify.WatchLanguage(ctx, path, label, interval, providers, lang)
 	},
 }
 
@@ -100,6 +109,7 @@ func init() {
 		cmd.Flags().String("telegram-config", "", "Private Telegram JSON file")
 		cmd.Flags().String("smtp-config", "", "Private SMTP JSON file")
 	}
+	alertWatchCmd.Flags().String("language", "en", "Host activity language (de or en); defaults to the enrolled Telegram language or English")
 	alertSendCmd.Flags().String("title", "", "Notification title (no secrets)")
 	alertSendCmd.Flags().String("message", "", "Notification text (no secrets)")
 	alertSendCmd.Flags().String("target", "host", "Server or project label")
