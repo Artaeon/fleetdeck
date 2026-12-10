@@ -25,6 +25,11 @@ cleanup() {
     docker rm -f "$proxy" >/dev/null 2>&1 || true
     for name in "$a" "$b"; do
         fd destroy "$name" --force --keep-repo >/dev/null 2>&1 || true
+        # Retirement keeps OS accounts. Only remove the disposable account
+        # when its home belongs to this exact fixture. Never recurse via userdel.
+        if [ "$(getent passwd "fleetdeck-$name" | cut -d: -f6)" = "$base/projects/$name" ]; then
+            userdel "fleetdeck-$name" >/dev/null 2>&1 || true
+        fi
         docker network rm "fleetdeck-$name-edge" >/dev/null 2>&1 || true
     done
     rm -rf "$base"

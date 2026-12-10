@@ -73,6 +73,12 @@ jobs:
         run: CGO_ENABLED=1 go build ./...
       - name: Vet
         run: go vet ./...
+      - name: Verify encrypted recovery copies and refuse same-size corruption
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq rclone
+          go build -o "$RUNNER_TEMP/backup-check" .
+          FLEETDECK_BINARY="$RUNNER_TEMP/backup-check" python3 -B tests/integration/encrypted-copy.py
 
   test:
     runs-on: ubuntu-24.04

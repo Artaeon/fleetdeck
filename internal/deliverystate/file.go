@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"syscall"
 
 	"golang.org/x/sys/unix"
@@ -39,9 +40,37 @@ func owned(i os.FileInfo) bool {
 	return ok && (stat.Uid == uint32(os.Geteuid()) || stat.Uid == 0)
 }
 
+// A private leaf is insufficient if another account can replace an
+// ancestor. Allow the system sticky temporary directory only when each
+// descendant is itself trusted. Resolve the two macOS system aliases first.
 func OwnedDir(path string) bool {
-	i, err := os.Lstat(path)
-	return err == nil && i.IsDir() && i.Mode().Perm()&0077 == 0 && owned(i)
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
+		return false
+	}
+	if runtime.GOOS == "darwin" {
+		for _, alias := range []string{"/var", "/tmp"} {
+			if len(path) > len(alias) && path[:len(alias)+1] == alias+"/" {
+				if link, err := os.Readlink(alias); err == nil && (link == "private"+alias || link == "/private"+alias) {
+					path = "/private" + path
+				}
+			}
+		}
+	}
+	for dir := path; ; dir = filepath.Dir(dir) {
+		i, err := os.Lstat(dir)
+		if err != nil || !i.IsDir() || !owned(i) {
+			return false
+		}
+		if dir == path && i.Mode().Perm()&0077 != 0 {
+			return false
+		}
+		if i.Mode().Perm()&0022 != 0 && i.Mode()&os.ModeSticky == 0 {
+			return false
+		}
+		if dir == "/" {
+			return true
+		}
+	}
 }
 
 // ReadOwned also checks trust in the owner of the file and its containing

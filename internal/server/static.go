@@ -1529,7 +1529,7 @@ const appJS = `
     window.__deleteProject = function(name) {
         openModal(
             '<h3>Remove registration</h3>' +
-            '<p>Remove the stopped project <strong>' + escapeHTML(name) + '</strong> from FleetDeck? Files stay on disk. Registry history and stored project settings will be removed. Projects with backup records stay registered.</p>' +
+            '<p>Remove the stopped project <strong>' + escapeHTML(name) + '</strong> from FleetDeck? Files and service accounts stay on the host. Projects with backups, credentials, deployments or migration history stay registered.</p>' +
             '<div class="modal-actions">' +
                 '<button class="btn btn-secondary" data-action="closeModal">Cancel</button>' +
                 '<button class="btn btn-danger" data-action="confirmDelete" data-name="' + escapeHTML(name) + '">Unregister</button>' +

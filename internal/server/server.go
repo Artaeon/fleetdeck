@@ -728,8 +728,8 @@ func (s *Server) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
 	mu := s.projectMutex(name)
 	mu.Lock()
 	defer mu.Unlock()
-	// Deregister only a stopped project. Deleting its registry row cascades to
-	// backup records, so refuse that operation while a recovery catalog exists.
+	// Deregister only a stopped project. A registration with stored
+	// history or credentials must remain available for recovery.
 	current, err := s.db.GetProject(name)
 	if err != nil || current.ID != p.ID || current.Status != "stopped" {
 		writeError(w, 409, "stop the project before removing its registration")
@@ -737,7 +737,7 @@ func (s *Server) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
 	}
 	// Remove from database
 	if err := s.db.UnregisterStopped(name, p.ID); err != nil {
-		writeError(w, 409, "registration retained, check backup records and project state")
+		writeError(w, 409, "registration retained, check stored records and project state")
 		return
 	}
 	audit.Log("project.unregister", name, "files preserved via API", true)

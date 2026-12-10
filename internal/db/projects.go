@@ -90,16 +90,34 @@ func (db *DB) UpdateProjectStatus(name, status string) error {
 	return nil
 }
 
-func (db *DB) DeleteProject(name string) error { return db.deleteProject(name, "") }
-
+// UnregisterStopped deletes an empty registration in a single conditional
+// statement. Recovery metadata and credentials must never cascade from a
+// browser click or from the ordinary decommission command.
 func (db *DB) UnregisterStopped(name, id string) error {
 	if id == "" {
 		return fmt.Errorf("project identity required")
 	}
-	return db.deleteProject(name, id)
+	result, err := db.conn.Exec(`DELETE FROM projects WHERE name=? AND id=? AND status='stopped'
+ AND NOT EXISTS (SELECT 1 FROM backups WHERE project_id=projects.id)
+ AND NOT EXISTS (SELECT 1 FROM secrets WHERE project_id=projects.id)
+ AND NOT EXISTS (SELECT 1 FROM deployments WHERE project_id=projects.id)
+ AND NOT EXISTS (SELECT 1 FROM app_migrations WHERE project_id=projects.id)`, name, id)
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return fmt.Errorf("registration retained: project changed, is not stopped or has stored records")
+	}
+	return nil
 }
 
-func (db *DB) deleteProject(name, stoppedID string) error {
+// DeleteProject is for explicit database cleanup, including failed setup.
+// Interactive retirement must use UnregisterStopped.
+func (db *DB) DeleteProject(name string) error {
 	tx, err := db.conn.Begin()
 	if err != nil {
 		return err
@@ -114,16 +132,6 @@ func (db *DB) deleteProject(name, stoppedID string) error {
 		return err
 	}
 
-	if stoppedID != "" {
-		var safe bool
-		err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM projects WHERE id=? AND name=? AND status='stopped' AND NOT EXISTS(SELECT 1 FROM backups WHERE project_id=?))`, stoppedID, name, stoppedID).Scan(&safe)
-		if err != nil {
-			return err
-		}
-		if id != stoppedID || !safe {
-			return fmt.Errorf("project changed, running or has a backup catalog")
-		}
-	}
 	if _, err := tx.Exec(`DELETE FROM secrets WHERE project_id = ?`, id); err != nil {
 		return err
 	}
@@ -187,4 +195,20 @@ func (db *DB) ListProjectPaths() (map[string]string, error) {
 		result[path] = name
 	}
 	return result, rows.Err()
+}
+
+// MarkStoppedForRetirement never updates a replacement project with the same name.
+func (db *DB) MarkStoppedForRetirement(p *Project) error {
+	result, err := db.conn.Exec(`UPDATE projects SET status='stopped',updated_at=CURRENT_TIMESTAMP WHERE id=? AND name=? AND project_path=? AND status=?`, p.ID, p.Name, p.ProjectPath, p.Status)
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return fmt.Errorf("project changed during shutdown")
+	}
+	return nil
 }

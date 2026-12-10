@@ -106,6 +106,10 @@ application dependencies still need their own checks.
 
 ## Recovery before confidence
 
+**Upgrade notice.** Review [project retirement and API changes](docs/RECOVERY_SAFETY.md#changes-to-project-retirement).
+The destroy command preserves files, service accounts and repositories. Review
+remaining access separately. Stored recovery records prevent unregistering.
+
 Protected source updates verify a server-side snapshot before replacing files.
 Stateful writers stop during backup/build, so this path has a maintenance window.
 Existing `.env`, referenced private files and persistent data are preserved.
