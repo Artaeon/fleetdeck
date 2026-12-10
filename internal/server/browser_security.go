@@ -97,7 +97,7 @@ func (s *Server) checkRequestCredentials(next http.Handler) http.Handler {
 			writeError(w, http.StatusForbidden, "device certificate is no longer valid")
 			return
 		}
-		for _, name := range []string{"Authorization", "Origin", "X-Forwarded-Proto", "Sec-Fetch-Site"} {
+		for _, name := range []string{"Authorization", "Origin", "X-Forwarded-Proto", "X-Forwarded-For", "Sec-Fetch-Site"} {
 			if len(r.Header.Values(name)) > 1 {
 				writeError(w, http.StatusBadRequest, "ambiguous request headers")
 				return

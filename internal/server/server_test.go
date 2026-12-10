@@ -1002,8 +1002,11 @@ func authenticateHandlerTests(srv *Server) {
 	srv.server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r = r.Clone(r.Context())
 		r.TLS = &tls.ConnectionState{}
-		r.Header.Set("Authorization", "Bearer "+srv.apiToken)
-		r.AddCookie(&http.Cookie{Name: "fleetdeck_session", Value: session})
+		if strings.HasPrefix(r.URL.Path, "/api/") || r.URL.Path == "/metrics" || r.URL.Path == "/logout" {
+			r.Header.Set("Authorization", "Bearer "+srv.apiToken)
+		} else {
+			r.AddCookie(&http.Cookie{Name: "fleetdeck_session", Value: session})
+		}
 		handler.ServeHTTP(w, r)
 	})
 }

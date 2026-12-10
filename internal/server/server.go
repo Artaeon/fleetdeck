@@ -331,6 +331,10 @@ func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 
 		// Check Authorization header
 		auth := r.Header.Get("Authorization")
+		if auth != "" && len(r.CookiesNamed(s.sessionCookieName())) > 0 {
+			writeError(w, http.StatusBadRequest, "choose either browser or API credentials")
+			return
+		}
 		if !s.cfg.Server.OIDC.Enabled && strings.HasPrefix(auth, "Bearer ") {
 			token := strings.TrimPrefix(auth, "Bearer ")
 			if subtle.ConstantTimeCompare([]byte(token), []byte(s.apiToken)) == 1 {

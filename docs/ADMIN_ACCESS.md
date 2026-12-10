@@ -48,6 +48,11 @@ Renewed certificates need new allowlist entries. TLS session tickets are disable
 The portal also checks certificate chain validity times on each request. Revoke
 lost credentials promptly. Optional [personal bindings](PERSONAL_OPERATORS.md)
 can withdraw one person/device pair on the next authenticated request.
+Send a session cookie or bearer credentials separately on authenticated API
+requests. Repeated forwarding headers are rejected. Login limits group IPv6
+addresses by /64 and normalize mapped IPv4 addresses. Each login endpoint
+allows an initial burst of five attempts and refills one every twelve seconds.
+The limits live in the process. Keep the identity provider's own protection enabled.
 Token browser sessions last at most 30 minutes. OIDC sessions retain their
 shorter lifetime. Use a private browser profile and log out when done.
 
