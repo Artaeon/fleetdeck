@@ -32,12 +32,17 @@ Add `--operator-bindings /etc/fleetdeck/access/operators` to the dashboard. With
 
 ```sh
 # In an isolated administrative shell with a verified subject already set.
+umask 077
+printf '%s' "$OIDC_SUBJECT" | fleetdeck server operator-binding \
+  --client-cert device.pem --client-ca trusted-client-ca.pem > candidate.private
+
+# Independently verify the proposed pair before including it.
 printf '%s' "$OIDC_SUBJECT" | openssl dgst -sha256
 openssl x509 -in device.pem -outform DER -out device.der
 openssl dgst -sha256 device.der
 ```
 
-Store only the two digest values per row. Blank lines and lines beginning with # are ignored. Duplicate devices invalidate the file. A person may have multiple devices. Use a trusted directory tree, private directory mode 0700, file 0600, owned by the service account or root with the required read access. Replace atomically within the directory. Test both a permitted and a crossed person/device pair before leaving the console. An empty file denies everyone.
+The helper validates the public leaf for client authentication against the supplied trust roots. Verify the subject at the configured issuer and the device independently. Never redirect directly into a live policy. Store only the two digest values per row. Blank lines and lines beginning with # are ignored. Duplicate devices invalidate the file. A person may have multiple devices. Use a trusted directory tree, private directory mode 0700, file 0600, owned by the service account or root with the required read access. Replace atomically within the directory. Test both a permitted and a crossed person/device pair before leaving the console. An empty file denies everyone.
 
 On the next protected request FleetDeck reads the mapping again and rejects and revokes a session whose pair is missing. In-flight work may finish. Keep lost credentials removed. A session that never made a request during temporary removal may still exist. For permanent revocation remove the certificate from the startup allowlist and restart, which clears all sessions and open connections. Also disable the identity at the issuer. Group changes alone can take until the OIDC session expires. Audit records for authenticated write requests contain a subject hash, route pattern and HTTP status. Treat hashes and logs as personal data. A successful HTTP response may only mean work was queued.
 

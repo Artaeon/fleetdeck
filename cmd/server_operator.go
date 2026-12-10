@@ -2,9 +2,11 @@ package cmd
 
 import (
 	"fmt"
+	"github.com/fleetdeck/fleetdeck/internal/server"
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/fleetdeck/fleetdeck/internal/bootstrap"
 	"github.com/spf13/cobra"
@@ -57,5 +59,36 @@ func init() {
 		return nil
 	}}
 	check.Flags().String("user", "", "Personal account used with sshd -T -C")
-	serverCmd.AddCommand(plan, check)
+	var cert, ca string
+	binding := &cobra.Command{Use: "operator-binding", Short: "Read the verified issuer subject on stdin and print one reviewed device mapping without granting access", Args: cobra.NoArgs, PersistentPreRun: func(*cobra.Command, []string) {}, RunE: func(cmd *cobra.Command, args []string) error {
+		subject, err := io.ReadAll(io.LimitReader(cmd.InOrStdin(), 258))
+		if err != nil || len(subject) > 257 {
+			return fmt.Errorf("provide the exact verified subject on one line")
+		}
+		read := func(path string) ([]byte, error) {
+			i, err := os.Lstat(path)
+			if err != nil || !i.Mode().IsRegular() || i.Size() > 1<<20 {
+				return nil, fmt.Errorf("supply a small regular public certificate file")
+			}
+			return os.ReadFile(path)
+		}
+		leaf, err := read(cert)
+		if err != nil {
+			return err
+		}
+		roots, err := read(ca)
+		if err != nil {
+			return err
+		}
+		name := strings.TrimSuffix(strings.TrimSuffix(string(subject), "\n"), "\r")
+		row, err := server.OperatorBinding(name, leaf, roots)
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Fprintln(cmd.OutOrStdout(), row)
+		return err
+	}}
+	binding.Flags().StringVar(&cert, "client-cert", "", "Single public device leaf PEM")
+	binding.Flags().StringVar(&ca, "client-ca", "", "Trusted public client CA PEM")
+	serverCmd.AddCommand(plan, check, binding)
 }

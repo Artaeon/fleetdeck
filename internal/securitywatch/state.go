@@ -154,7 +154,7 @@ func Notify(state *State, report Report, label string, providers []monitor.Alert
 			if previous.Last != nil {
 				message += "\n\n" + changeNote(*previous.Last, totals, os.Getenv("FLEETDECK_ALERT_LANGUAGE"))
 			}
-			if provider.Send(monitor.Alert{Level: level, Title: title, Message: message, Target: label, Timestamp: report.CheckedAt}) != nil {
+			if provider.Send(monitor.Alert{Language: os.Getenv("FLEETDECK_ALERT_LANGUAGE"), Level: level, Title: title, Message: message, Target: label, Timestamp: report.CheckedAt}) != nil {
 				failures++
 				continue
 			}

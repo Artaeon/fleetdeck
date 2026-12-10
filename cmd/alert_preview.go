@@ -6,6 +6,7 @@ import (
 
 	"github.com/fleetdeck/fleetdeck/internal/hostguard"
 	"github.com/fleetdeck/fleetdeck/internal/monitor"
+	"github.com/fleetdeck/fleetdeck/internal/notify"
 	"github.com/spf13/cobra"
 )
 
@@ -28,11 +29,14 @@ func init() {
 		case "incomplete":
 			v.Banned = -1
 			v.Unknown = []string{"example"}
-		case "recovery":
+		case "recovery", "ssh", "monitoring", "restore":
 		default:
 			return fmt.Errorf("unknown example")
 		}
 		_, a := v.Alert("Demo", lang, time.Now().UTC())
+		if demo := notify.Example(scenario, lang, a.Timestamp); demo != nil {
+			a = *demo
+		}
 		a.Incident = "FD-example"
 		switch format {
 		case "email":
@@ -44,7 +48,7 @@ func init() {
 		}
 	}}
 	preview.Flags().StringVar(&lang, "language", "en", "en or de")
-	preview.Flags().StringVar(&scenario, "scenario", "port", "port, access, blocked, incomplete or recovery")
+	preview.Flags().StringVar(&scenario, "scenario", "port", "ssh, monitoring, restore, port, access, blocked, incomplete or recovery")
 	preview.Flags().StringVar(&format, "format", "email", "email HTML or Telegram JSON")
 	alertCmd.AddCommand(preview)
 }

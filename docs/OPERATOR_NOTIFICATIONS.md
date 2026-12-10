@@ -4,7 +4,7 @@ An SSH relay and a security timer answer different questions. The relay reports 
 
 ## SSH activity
 
-To opt in, set `FLEETDECK_ALERT_POLICY` in the relay's systemd unit to an absolute file path. The file and all parent directories must be root-owned and protected against group and public writes. Allow the relay account to read the file. The policy changes the wording and classification of notifications. It has no effect on SSH authentication.
+Every relay uses the operator summary. To add trusted profiles and a local timezone, set `FLEETDECK_ALERT_POLICY` in the relay's systemd unit to an absolute file path. The file and all parent directories must be root-owned and protected against group and public writes. Allow the relay account to read the file. The policy changes the wording and classification of notifications. It has no effect on SSH authentication.
 
 ```json
 {"language":"de","timezone":"Europe/Vienna","profiles":[]}
@@ -37,7 +37,7 @@ Security notifications compare counts with the last successfully delivered notic
 
 ## Preview without sending
 
-These examples need no credentials, configuration or network. Choose `port`, `access`, `blocked`, `incomplete` or `recovery`. Select `de` or `en`. HTML email uses the same escaped content as the text alternative. Telegram output includes message entities with UTF-16 offsets.
+These examples need no credentials, configuration or network. Choose `ssh`, `monitoring`, `restore`, `port`, `access`, `blocked`, `incomplete` or `recovery`. Select `de` or `en`. HTML email uses the same escaped content as the text alternative. Telegram output includes message entities with UTF-16 offsets.
 
 ```sh
 fleetdeck alert preview --language de --scenario access --format email > preview.html

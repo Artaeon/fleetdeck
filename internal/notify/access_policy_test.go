@@ -98,3 +98,18 @@ func TestRootAndMixedEventsStayVisible(t *testing.T) {
 		t.Fatal(a)
 	}
 }
+
+func TestOfflineExamplesAndPortalActions(t *testing.T) {
+	for scenario, level := range map[string]string{"ssh": "warning", "monitoring": "info", "restore": "critical"} {
+		a := Example(scenario, "de", time.Now())
+		if a == nil || a.Language != "de" || a.Level != level || strings.Contains(a.Message, "192.0.2.") {
+			t.Fatal(scenario, a)
+		}
+	}
+	for action, want := range map[string]string{"auth.login": "Dashboard access denied", "operator.denied": "Dashboard access denied", "backup.push.auto": "Offsite copy unconfirmed"} {
+		a := Summarize([]JournalEntry{{UID: "0", Identifier: "fleetdeck-audit", Message: `{"action":"` + action + `","success":false,"details":"PRIVATE"}`}}, "node")
+		if a == nil || a.Level != "warning" || a.Title != want || strings.Contains(a.Message, "PRIVATE") {
+			t.Fatal(action, a)
+		}
+	}
+}

@@ -18,6 +18,7 @@ type AlertProvider interface {
 
 // Alert represents a notification about a health state change.
 type Alert struct {
+	Language  string    `json:"language,omitempty"`
 	Incident  string    `json:"incident,omitempty"`
 	Level     string    `json:"level"` // "info", "warning", "critical"
 	Title     string    `json:"title"`

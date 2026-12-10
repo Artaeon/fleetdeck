@@ -31,7 +31,7 @@ func (p *EmailProvider) message(a Alert, from *mail.Address, pdf []byte) ([]byte
 	if a.Target != "" && pdf == nil {
 		subject = a.Target + " · " + subject
 	}
-	fmt.Fprintf(&msg, "From: %s\r\nTo: %s\r\nSubject: %s\r\nDate: %s\r\nMIME-Version: 1.0\r\n", from.String(), strings.Join(p.To, ", "), mime.QEncoding.Encode("utf-8", fmt.Sprintf("[FleetDeck/%s] %s", strings.ToUpper(a.Level), subject)), a.Timestamp.Format(time.RFC1123Z))
+	fmt.Fprintf(&msg, "From: %s\r\nTo: %s\r\nSubject: %s\r\nDate: %s\r\nMIME-Version: 1.0\r\n", from.String(), strings.Join(p.To, ", "), mime.QEncoding.Encode("utf-8", fmt.Sprintf("[FleetDeck/%s] %s", mailLevel(a), subject)), a.Timestamp.Format(time.RFC1123Z))
 	if pdf == nil {
 		if err := writeAlternative(&msg, a); err != nil {
 			return nil, err

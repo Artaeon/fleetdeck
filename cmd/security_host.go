@@ -117,6 +117,9 @@ func init() {
 			if err = q.RetryPending(time.Now().UTC()); err != nil {
 				return err
 			}
+			if n := q.PendingCount(); n > 0 {
+				return fmt.Errorf("%d host notification(s) still queued, check delivery and retain the state directory", n)
+			}
 		}
 		fmt.Fprintf(cmd.OutOrStdout(), "new=%d missing=%d changed=%d unknown=%d banned=%d\n", len(v.Opened), len(v.Closed), len(v.Changed), len(v.Unknown), v.Banned)
 		if len(v.Unknown) > 0 {

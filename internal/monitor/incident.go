@@ -45,3 +45,14 @@ func (am *AlertManager) Observe(kind, digest string, a Alert) error {
 	}
 	return nil
 }
+
+// PendingCount lets a one-shot service report an incomplete delivery even when
+// the failed channel is safely queued for its next attempt.
+func (am *AlertManager) PendingCount() int {
+	am.mu.Lock()
+	defer am.mu.Unlock()
+	if am.outbox == nil {
+		return 0
+	}
+	return len(am.outbox.state.Pending)
+}

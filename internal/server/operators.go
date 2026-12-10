@@ -1,13 +1,17 @@
 package server
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"crypto/tls"
+	"crypto/x509"
+	"encoding/pem"
 	"fmt"
 	"net/http"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/fleetdeck/fleetdeck/internal/audit"
 	"github.com/fleetdeck/fleetdeck/internal/deliverystate"
@@ -94,4 +98,30 @@ func (s *Server) auditMutation(next http.HandlerFunc, w http.ResponseWriter, r *
 	next(sw, r)
 	// Route templates exclude request bodies, URL values, session IDs and names.
 	audit.Log("operator.request", "", fmt.Sprintf("actor=%s route=%s status=%d", subjectHash(id.subject), r.Pattern, sw.statusCode), sw.statusCode < 400)
+}
+
+// OperatorBinding prepares one review line for a verified issuer subject.
+// Only the interactive OIDC flow can prove the subject and possession of the
+// matching device key. This offline helper never edits a live policy.
+func OperatorBinding(subject string, leafPEM, caPEM []byte) (string, error) {
+	if len(subject) == 0 || len(subject) > 255 || strings.TrimSpace(subject) != subject || !utf8.ValidString(subject) || strings.ContainsAny(subject, "\r\n\x00") {
+		return "", fmt.Errorf("require one exact verified issuer subject")
+	}
+	raw := bytes.TrimSpace(leafPEM)
+	block, rest := pem.Decode(raw)
+	if block == nil || block.Type != "CERTIFICATE" || bytes.Count(raw, []byte("-----BEGIN ")) != 1 || !bytes.HasPrefix(raw, []byte("-----BEGIN CERTIFICATE-----")) || len(bytes.TrimSpace(rest)) != 0 {
+		return "", fmt.Errorf("require exactly one public PEM leaf")
+	}
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil || cert.IsCA {
+		return "", fmt.Errorf("invalid client leaf")
+	}
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(caPEM) {
+		return "", fmt.Errorf("invalid trusted client CA")
+	}
+	if _, err = cert.Verify(x509.VerifyOptions{Roots: roots, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}); err != nil {
+		return "", fmt.Errorf("device certificate failed client verification")
+	}
+	return fmt.Sprintf("%s %x", subjectHash(subject), sha256.Sum256(cert.Raw)), nil
 }

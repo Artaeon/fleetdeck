@@ -59,6 +59,7 @@ func RestoreBackup(backupPath, projectPath string, opts RestoreOptions) error {
 		return err
 	}
 	defer destination.Close()
+	var liveVolumes map[string]bool
 	selected := 0
 	seen := map[componentKey]bool{}
 	for _, c := range manifest.Components {
@@ -70,6 +71,21 @@ func RestoreBackup(backupPath, projectPath string, opts RestoreOptions) error {
 			selected++
 		}
 		if c.Type == "volume" && (restoreAll || opts.VolumesOnly) {
+			// Only write named volumes that the current project actually mounts
+			// writable. Check the destination before any compose down or file copy.
+			if strings.HasPrefix(filepath.Base(c.Path), "namedvol_") {
+				if liveVolumes == nil {
+					config, err := resolveVolumeConfig(projectPath)
+					if err != nil {
+						return fmt.Errorf("cannot verify current restore destinations: %w", err)
+					}
+					liveVolumes = writableNamedVolumes(config)
+				}
+				name := extractNamedVolumeName(c.Name)
+				if !liveVolumes[name] || exec.Command("docker", "volume", "inspect", name).Run() != nil {
+					return fmt.Errorf("expected writable project volume unavailable, leaving project running")
+				}
+			}
 			root := "."
 			if c.RestorePath != "" {
 				root = filepath.Base(c.RestorePath)

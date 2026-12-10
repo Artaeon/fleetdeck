@@ -20,7 +20,10 @@ func (v Report) Alert(label, lang string, now time.Time) (string, monitor.Alert)
 		}
 		return en
 	}
-	a := monitor.Alert{Target: label, Timestamp: now, Level: "warning"}
+	if v.Banned < 0 && len(v.Unknown) == 0 {
+		v.Unknown = []string{"sshd-jail"}
+	}
+	a := monitor.Alert{Language: lang, Target: label, Timestamp: now, Level: "warning"}
 	var facts, actions []string
 	if n := len(v.Changed); n > 0 {
 		a.Level = "critical"

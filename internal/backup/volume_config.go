@@ -49,3 +49,16 @@ func volumeServiceNames(config *volumeConfig) []string {
 	sort.Strings(names)
 	return names
 }
+
+func writableNamedVolumes(config *volumeConfig) map[string]bool {
+	names := map[string]bool{}
+	for _, service := range config.Services {
+		for _, mount := range service.Volumes {
+			v, ok := config.Volumes[mount.Source]
+			if ok && mount.Type == "volume" && !mount.ReadOnly && mount.Source != "" && dockerObjectName.MatchString(v.Name) {
+				names[v.Name] = true
+			}
+		}
+	}
+	return names
+}

@@ -97,13 +97,17 @@ func (p *TelegramProvider) card(a Alert, limit int) (string, []telegramEntity) {
 		level = "recovery"
 	}
 	label := map[string]string{"critical": "🔴 CRITICAL", "warning": "🟠 WARNING", "recovery": "🟢 RECOVERED", "info": "🔵 INFO"}[level]
-	if p.Language == "de" {
+	lang := p.Language
+	if a.Language != "" {
+		lang = a.Language
+	}
+	if lang == "de" {
 		label = map[string]string{"critical": "🔴 KRITISCH", "warning": "🟠 WARNUNG", "recovery": "🟢 WIEDER ERREICHBAR", "info": "🔵 INFO"}[level]
 	}
 	if label == "" {
 		label = "● FleetDeck"
 	}
-	if level == "recovery" && p.Language == "de" {
+	if level == "recovery" && lang == "de" {
 		a.Title = a.Target
 	}
 	title := boundedTelegram(strings.Join(strings.Fields(a.Title), " "), 160)
@@ -120,7 +124,7 @@ func (p *TelegramProvider) card(a Alert, limit int) (string, []telegramEntity) {
 	meta := boundedTelegram(strings.Join(strings.Fields(a.Target), " "), 80)
 	if !when.IsZero() {
 		format := "02 Jan 2006 15:04 MST"
-		if p.Language == "de" {
+		if lang == "de" {
 			format = "02.01.2006 15:04 MST"
 		}
 		meta += "  ·  " + when.Format(format)

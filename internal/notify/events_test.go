@@ -26,7 +26,7 @@ func TestTrustedEventsAndPrivateSummary(t *testing.T) {
 	if alert == nil || alert.Level != "warning" {
 		t.Fatal("missing security summary")
 	}
-	for _, want := range []string{"ssh.login.accepted: 1", "ssh.authentication.rejected: 1", "fleetdeck.backup.create.failed: 1"} {
+	for _, want := range []string{"1 × Successful SSH login", "1 × Rejected SSH event", "1 × Backup failed"} {
 		if !strings.Contains(alert.Message, want) {
 			t.Fatal("missing event count", want)
 		}

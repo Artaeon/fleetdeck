@@ -12,8 +12,8 @@ import (
 )
 
 type cardData struct {
-	Title, Level, Target, When, Incident string
-	Blocks                               []cardBlock
+	Title, Level, Label, Target, When, Incident string
+	Blocks                                      []cardBlock
 }
 type cardBlock struct{ Heading, Body string }
 
@@ -25,7 +25,7 @@ var mailCard = template.Must(template.New("alert").Parse(`<!doctype html>
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td align="center" style="padding:24px 12px">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;background:white;border:1px solid #dfe4eb;border-radius:16px;text-align:left">
 <tr><td style="padding:26px 26px 20px;border-bottom:1px solid #e4e9ef">
-<div style="color:#465566;font-size:13px;font-weight:600;letter-spacing:1px">FLEETDECK &nbsp; / &nbsp; <span style="color:{{if eq .Level "CRITICAL"}}#ac192d{{else if eq .Level "WARNING"}}#915000{{else}}#145c95{{end}}">{{.Level}}</span></div>
+<div style="color:#465566;font-size:13px;font-weight:600;letter-spacing:1px">FLEETDECK &nbsp; / &nbsp; <span style="color:{{if eq .Level "CRITICAL"}}#ac192d{{else if eq .Level "WARNING"}}#915000{{else}}#145c95{{end}}">{{.Label}}</span></div>
 <h1 style="font-size:24px;line-height:1.26;letter-spacing:-.4px;margin:12px 0 8px">{{.Title}}</h1>
 <div style="font-size:14px;color:#465566">{{.Target}} &nbsp;·&nbsp; {{.When}}</div></td></tr>
 <tr><td style="padding:4px 26px 24px">{{range .Blocks}}
@@ -34,8 +34,23 @@ var mailCard = template.Must(template.New("alert").Parse(`<!doctype html>
 {{if .Incident}}<tr><td style="padding:15px 26px;color:#465566;border-top:1px solid #e4e9ef;font:13px monospace">{{.Incident}}</td></tr>{{end}}
 </table></td></tr></table></body></html>`))
 
+func mailLevel(a Alert) string {
+	if a.Language == "de" {
+		switch a.Level {
+		case "critical":
+			return "KRITISCH"
+		case "warning":
+			return "WARNUNG"
+		}
+	}
+	return strings.ToUpper(a.Level)
+}
+
 func WriteAlertHTML(w io.Writer, a Alert) error {
-	c := cardData{Title: a.Title, Level: strings.ToUpper(a.Level), Target: a.Target, When: a.Timestamp.UTC().Format("2006-01-02 15:04 UTC"), Incident: a.Incident}
+	c := cardData{Label: mailLevel(a), Title: a.Title, Level: strings.ToUpper(a.Level), Target: a.Target, When: a.Timestamp.UTC().Format("2006-01-02 15:04 UTC"), Incident: a.Incident}
+	if a.Language == "de" {
+		c.When = a.Timestamp.UTC().Format("02.01.2006 15:04 UTC")
+	}
 	for _, part := range strings.Split(strings.ReplaceAll(a.Message, "\r\n", "\n"), "\n\n") {
 		heading, body, ok := strings.Cut(part, "\n")
 		if !ok || len(heading) > 80 {
@@ -59,7 +74,7 @@ func writeAlternative(w io.Writer, a Alert) error {
 		}
 		qp := quotedprintable.NewWriter(part)
 		if kind == "text/plain" {
-			_, err = fmt.Fprintf(qp, "%s · %s\n%s · %s\n\n%s\n\n%s\n", strings.ToUpper(a.Level), a.Title, a.Target, a.Timestamp.UTC().Format(time.RFC3339), a.Message, a.Incident)
+			_, err = fmt.Fprintf(qp, "%s · %s\n%s · %s\n\n%s\n\n%s\n", mailLevel(a), a.Title, a.Target, a.Timestamp.UTC().Format(time.RFC3339), a.Message, a.Incident)
 		} else {
 			err = WriteAlertHTML(qp, a)
 		}

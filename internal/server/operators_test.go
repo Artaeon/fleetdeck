@@ -96,3 +96,33 @@ func TestOIDCCallbackRequiresPersonalBinding(t *testing.T) {
 		t.Fatal("missing mapping created a session")
 	}
 }
+
+func TestPreparePersonalBinding(t *testing.T) {
+	ca := issueTestCertificate(t, nil, "ca", false)
+	other := issueTestCertificate(t, nil, "ca", false)
+	leaf := issueTestCertificate(t, &ca, "client", false)
+	bad := issueTestCertificate(t, &ca, "client", true)
+	server := issueTestCertificate(t, &ca, "server", false)
+	read := func(path string) []byte {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	cert, root := read(leaf.certFile), read(ca.certFile)
+	row, err := OperatorBinding("subject", cert, root)
+	if err != nil || row != subjectHash("subject")+" "+fmtDevice(leaf) {
+		t.Fatal("wrong personal mapping", err)
+	}
+	for _, c := range []struct {
+		sub     string
+		key, ca []byte
+	}{
+		{"", cert, root}, {"other\nsubject", cert, root}, {"a", append(cert, cert...), root}, {"a", read(leaf.keyFile), root}, {"a", cert, read(other.certFile)}, {"a", read(bad.certFile), root}, {"a", read(server.certFile), root}, {"a", root, root},
+	} {
+		if _, err := OperatorBinding(c.sub, c.key, c.ca); err == nil {
+			t.Fatal("unsafe candidate")
+		}
+	}
+}
