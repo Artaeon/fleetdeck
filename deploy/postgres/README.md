@@ -1,9 +1,11 @@
 # PostgreSQL with an explicit non-root startup user
 
-These optional recipes derive from pinned official PostgreSQL 15 and 17 Alpine
-images, remove the unused `gosu` privilege-switching helper and set user/group `70:70`.
-They preserve the upstream database binaries and entrypoint. They do not patch
-PostgreSQL itself or claim that the remaining image has no vulnerabilities.
+The recipes pin the official PostgreSQL 15 and 17 Alpine images by digest.
+They apply package updates from the image's configured Alpine repositories,
+remove the unused `gosu` helper and its `su-exec` link, and select UID/GID
+`70:70`. The upstream PostgreSQL binaries and entrypoint remain in place.
+Repository updates can change between builds. Verify and deploy the exact
+signed image digest that passed qualification.
 
 Use the recipe matching the existing PostgreSQL major version. The data and
 socket directories must already be writable by UID/GID 70. Existing initialized Alpine volumes normally

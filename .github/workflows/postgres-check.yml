@@ -1,0 +1,46 @@
+name: PostgreSQL image checks
+
+on:
+  pull_request:
+    paths:
+      - deploy/postgres/**
+      - tests/integration/postgres-nonroot.sh
+      - .github/workflows/postgres-check.yml
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - major: '15'
+            recipe: deploy/postgres/Dockerfile.15
+          - major: '17'
+            recipe: deploy/postgres/Dockerfile
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Check startup and restore in isolated databases
+        env:
+          MAJOR: ${{ matrix.major }}
+          RECIPE: ${{ matrix.recipe }}
+        run: |
+          set -euo pipefail
+          docker build --pull --platform linux/amd64 -t local/postgres:review -f "$RECIPE" deploy/postgres
+          tests/integration/postgres-nonroot.sh local/postgres:review "$MAJOR"
+      - name: Check the same image before review
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          version: v0.77.0
+          image-ref: local/postgres:review
+          exit-code: '1'
+          ignore-unfixed: false
+          vuln-type: os,library
+          severity: HIGH,CRITICAL
+          scanners: vuln
