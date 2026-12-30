@@ -27,9 +27,15 @@ for suffix in source restore; do
     sleep 1
   done
   test "$(docker exec "$name-$suffix" id -u)" = 70
+  test "$(docker exec "$name-$suffix" id -g)" = 70
   version=$(docker exec "$name-$suffix" psql -X -At -U fixture -d fixture -c 'SHOW server_version_num')
   test "$((version / 10000))" -eq "$expected_major"
-  docker exec "$name-$suffix" sh -c 'test ! -e /usr/local/bin/gosu'
+  docker exec "$name-$suffix" sh -ec '
+    for helper in /usr/local/bin/gosu /usr/local/bin/su-exec; do
+      test ! -e "$helper"
+      test ! -L "$helper"
+    done
+  '
 done
 docker exec "$name-source" psql -X -v ON_ERROR_STOP=1 -U fixture -d fixture \
   -c "CREATE TABLE proof(value text); INSERT INTO proof VALUES ('restored');" >/dev/null
